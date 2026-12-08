@@ -17,11 +17,43 @@ class GuidanceEngine {
         stepIndex = 0
     }
 
+    fun mapPoints(lat: Double, lon: Double, headingDeg: Float, dest: Destination?): List<Int> {
+        val pts = ArrayList<Int>()
+        fun addPoint(pLat: Double, pLon: Double) {
+            val d = NavMath.distanceMeters(lat, lon, pLat, pLon).toDouble()
+            if (d > 2000.0) return
+            val brng = Math.toRadians((NavMath.bearingDeg(lat, lon, pLat, pLon) - headingDeg).toDouble())
+            val scale = 28.0 / 500.0 // 500m ~ 28px
+            val r = minOf(d, 700.0) * scale
+            val x = (Math.sin(brng) * r).toInt().coerceIn(-35, 35)
+            val y = (Math.cos(brng) * r).toInt().coerceIn(-5, 60)
+            pts.add(x); pts.add(y)
+        }
+        // current position
+        pts.add(0); pts.add(0)
+        val r = route
+        if (r != null && r.geometry.isNotEmpty()) {
+            // sample up to 10 points ahead
+            val step = maxOf(1, r.geometry.size / 10)
+            var i = 0
+            while (i < r.geometry.size && pts.size < 44) {
+                val p = r.geometry[i]
+                addPoint(p.first, p.second)
+                i += step
+            }
+            val last = r.geometry.last()
+            addPoint(last.first, last.second)
+        } else if (dest != null) {
+            addPoint(dest.lat, dest.lon)
+        }
+        return pts.take(48)
+    }
+
     fun compute(lat: Double, lon: Double, headingDeg: Float, hasFix: Boolean, dest: Destination?): Guidance {
         if (dest == null) {
             return Guidance(
                 distanceM = 0f, distNextM = 0f, arrowDeg = 0f, bearingDeg = 0f,
-                turn = "head", instruction = "Select a destination on map", road = "", hasRoute = false
+                turn = "head", instruction = "Ready", road = "", hasRoute = false
             )
         }
         val totalDist = NavMath.distanceMeters(lat, lon, dest.lat, dest.lon)

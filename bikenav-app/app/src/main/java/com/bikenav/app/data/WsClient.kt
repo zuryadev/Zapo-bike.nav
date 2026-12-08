@@ -43,6 +43,7 @@ class WsClient {
         socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 _status.value = LinkStatus.CONNECTED
+                webSocket.send(gson.toJson(mapOf("view" to lastMode)))
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 _lastMessage.value = text
@@ -68,6 +69,21 @@ class WsClient {
         }.start()
     }
 
+    @Volatile private var lastMode: String = "dir"
+    @Volatile private var lastMapSig: String = ""
+
+    fun sendMode(mode: String) {
+        lastMode = mode
+        socket?.send(gson.toJson(mapOf("view" to mode)))
+    }
+
+    fun sendMapPoints(points: List<Int>) {
+        val sig = points.joinToString(",")
+        if (sig == lastMapSig) return
+        lastMapSig = sig
+        socket?.send(gson.toJson(mapOf("type" to "map", "pts" to points)))
+    }
+
     fun send(state: NavState): Boolean {
         val payload = DisplayPayload(
             lat = state.lat,
@@ -80,8 +96,8 @@ class WsClient {
             hasDest = if (state.destination != null) 1 else 0,
             fix = if (state.hasFix) 1 else 0,
             turn = state.turn,
-            instr = state.instruction.take(48),
-            road = state.road.take(24),
+            instr = state.instruction.take(42),
+            road = state.road.take(20),
             ts = System.currentTimeMillis()
         )
         val ok = socket?.send(gson.toJson(payload)) == true

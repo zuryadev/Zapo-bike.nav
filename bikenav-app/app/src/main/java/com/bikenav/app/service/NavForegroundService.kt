@@ -48,6 +48,7 @@ class NavForegroundService : Service() {
 
         private var gps: GpsTracker? = null
         private var ws: WsClient? = null
+        @Volatile private var desiredMode: String = "dir"
 
         fun start(ctx: Context, host: String) {
             val i = Intent(ctx, NavForegroundService::class.java).apply {
@@ -75,6 +76,9 @@ class NavForegroundService : Service() {
         fun setRoute(route: RouteResult?) {
             gps?.setRoute(route)
         }
+        fun sendMode(mode: String) { desiredMode = mode; ws?.sendMode(mode) }
+        fun sendMapPoints(points: List<Int>) { ws?.sendMapPoints(points) }
+        fun desiredMode(): String = desiredMode
         fun ensureTracker(context: Context): GpsTracker {
             if (gps == null) gps = GpsTracker(context.applicationContext)
             return gps!!
@@ -128,31 +132,37 @@ class NavForegroundService : Service() {
         val w = ws ?: WsClient().also { ws = it }
         g.start()
         w.connect(host)
+        w.sendMode(desiredMode)
         sendJob?.cancel()
         sendJob = scope.launch {
             launch { g.state.collect { navState.value = it } }
             launch { w.status.collect { linkStatus.value = it } }
+            var tick = 0
             while (running.value) {
                 val s = g.state.value
                 val ls = w.status.value
                 val sent = if (ls == LinkStatus.CONNECTED) w.send(s) else false
+                // send map points periodically
+                if (ls == LinkStatus.CONNECTED && tick % 3 == 0) {
+                    val pts = g.guidance.mapPoints(s.lat, s.lon, s.headingDeg, s.destination)
+                    w.sendMapPoints(pts)
+                }
                 statusText.value = when {
                     ls != LinkStatus.CONNECTED && !s.hasFix -> "Waiting for display & GPS..."
-                    ls != LinkStatus.CONNECTED -> "GPS OK, display disconnected"
+                    ls != LinkStatus.CONNECTED -> "GPS ready, display disconnected"
                     !s.hasFix -> "Display connected, waiting for GPS..."
-                    sent -> "Sending to display"
-                    else -> "Connected, send failed"
+                    sent -> "Navigating"
+                    else -> "Connected"
                 }
                 val note = when {
-                    ls == LinkStatus.CONNECTED && s.hasFix -> {
-                        val dest = if (s.destination != null) String.format("%.2f km to %s", s.distanceM / 1000f, s.destination?.name ?: "") else "no destination"
-                        "Live: " + s.speedKmh.toInt() + " km/h - " + dest
-                    }
-                    ls == LinkStatus.CONNECTED -> "Connected to display - waiting for GPS"
-                    else -> "Searching for display at " + host + "..."
+                    ls == LinkStatus.CONNECTED && s.hasFix && s.destination != null -> "${s.speedKmh.toInt()} km/h - ${String.format("%.2f km", s.distanceM / 1000f)} left"
+                    ls == LinkStatus.CONNECTED && s.hasFix -> "Live: ${s.speedKmh.toInt()} km/h"
+                    ls == LinkStatus.CONNECTED -> "Connected - waiting for GPS"
+                    else -> "Searching for display..."
                 }
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(1, buildNotification(note))
+                tick++
                 delay(1000)
             }
         }

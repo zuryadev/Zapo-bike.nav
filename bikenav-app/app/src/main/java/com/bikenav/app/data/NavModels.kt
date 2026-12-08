@@ -36,7 +36,7 @@ data class NavState(
     val bearingDeg: Float = 0f,
     val destination: Destination? = null,
     val turn: String = "head",
-    val instruction: String = "Set a destination",
+    val instruction: String = "Ready",
     val road: String = "",
     val hasRoute: Boolean = false
 )

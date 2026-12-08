@@ -144,6 +144,7 @@ fun NavRoot() {
     var follow by rememberSaveable { mutableStateOf(true) }
     var recents by remember { mutableStateOf(store.load()) }
     var selectedDest by remember { mutableStateOf<Destination?>(null) }
+    var displayMode by rememberSaveable { mutableStateOf("dir") } // dir | map
 
     val nav by NavForegroundService.navState.collectAsState()
     val link by NavForegroundService.linkStatus.collectAsState()
@@ -186,8 +187,10 @@ fun NavRoot() {
             val r = if (fromLat != 0.0 || fromLon != 0.0) router.getRoute(fromLat, fromLon, dest.lat, dest.lon) else null
             route = r
             NavForegroundService.setRoute(r)
-            if (r == null) tracker.setRoute(null)
-            else tracker.setRoute(r)
+            if (r == null) tracker.setRoute(null) else tracker.setRoute(r)
+            // send map points for ESP map view
+            val pts = tracker.guidance.mapPoints(fromLat, fromLon, mapNav.headingDeg, dest)
+            NavForegroundService.sendMapPoints(pts)
             routing = false
         }
     }
@@ -283,11 +286,10 @@ fun NavRoot() {
                     }
                     Text(mapNav.instruction, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(
-                        if (selectedDest != null) "Next ${NavMath.formatDistance(mapNav.distNextM)}  •  Total ${NavMath.formatDistance(mapNav.distanceM)}  •  ${mapNav.speedKmh.toInt()} km/h"
-                        else "Tap map or search a place. No coordinates needed.",
+                        if (selectedDest != null) "Next ${NavMath.formatDistance(mapNav.distNextM)}  |  Left ${NavMath.formatDistance(mapNav.distanceM)}  |  ${mapNav.speedKmh.toInt()} km/h"
+                        else "Tap map or search a place to start.",
                         color = Muted, style = MaterialTheme.typography.bodySmall
                     )
-                    Text("Display: ${if (link==LinkStatus.CONNECTED) "connected" else "not connected"} • GPS: ${if (mapNav.hasFix) "fix" else "waiting"} • $statusText", color = Muted, style = MaterialTheme.typography.labelSmall)
                 }
             }
 
@@ -300,7 +302,7 @@ fun NavRoot() {
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = {
                         if (!hasLocationPermission(context) || !hasNotifPermission(context)) { requestPerms(); return@Button }
@@ -308,17 +310,36 @@ fun NavRoot() {
                         NavForegroundService.start(context, host)
                         NavForegroundService.setDestination(context, selectedDest)
                         NavForegroundService.setRoute(route)
+                        NavForegroundService.sendMode(displayMode)
+                        val pts = tracker.guidance.mapPoints(mapNav.lat, mapNav.lon, mapNav.headingDeg, selectedDest)
+                        NavForegroundService.sendMapPoints(pts)
                     },
                     enabled = !running,
                     modifier = Modifier.weight(1f).height(52.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color(0xFF062016), disabledContainerColor = Color(0xFF29423B))
-                ) { Icon(Icons.Rounded.PlayArrow, null); Spacer(Modifier.width(6.dp)); Text("START NAV") }
+                ) { Icon(Icons.Rounded.PlayArrow, null); Spacer(Modifier.width(6.dp)); Text("START") }
                 Button(
                     onClick = { NavForegroundService.stop(context) },
                     enabled = running,
                     modifier = Modifier.weight(1f).height(52.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A1E1E), contentColor = Danger, disabledContainerColor = Color(0xFF231818))
                 ) { Icon(Icons.Rounded.Stop, null); Spacer(Modifier.width(6.dp)); Text("STOP") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                Button(
+                    onClick = { displayMode = "dir"; NavForegroundService.sendMode("dir") },
+                    modifier = Modifier.weight(1f).height(46.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = if (displayMode=="dir") Accent2 else Panel2, contentColor = if (displayMode=="dir") Color(0xFF062016) else Color.White)
+                ) { Text("Direction view") }
+                Button(
+                    onClick = {
+                        displayMode = "map"; NavForegroundService.sendMode("map")
+                        val pts = tracker.guidance.mapPoints(mapNav.lat, mapNav.lon, mapNav.headingDeg, selectedDest)
+                        NavForegroundService.sendMapPoints(pts)
+                    },
+                    modifier = Modifier.weight(1f).height(46.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = if (displayMode=="map") Accent2 else Panel2, contentColor = if (displayMode=="map") Color(0xFF062016) else Color.White)
+                ) { Text("Map view") }
             }
         }
     }

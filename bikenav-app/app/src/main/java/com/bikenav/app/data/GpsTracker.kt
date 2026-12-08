@@ -17,7 +17,7 @@ class GpsTracker(context: Context) {
     val state: StateFlow<NavState> = _state
 
     private var destination: Destination? = null
-    private val guidance = GuidanceEngine()
+    val guidance = GuidanceEngine()
 
     private val callback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
