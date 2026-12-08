@@ -6,6 +6,12 @@ It has two parts:
 - **Android app** (`bikenav-app/`): map-based companion app (no manual coordinates). Pick a destination by tapping the map or searching a place, preview the route, then start navigation.
 - **ESP8266 firmware** (`bikenav-esp8266/`): receives live navigation data over WiFi and renders it on a 1.8" TFT display.
 
+## TFT display preview (simulated)
+
+| Turn left | Continue straight |
+|---|---|
+| ![Turn left screen](release/screen-turn-left.png) | ![Straight screen](release/screen-straight.png) |
+
 ## Features
 
 ### Android app (Zapo BikeNav)
