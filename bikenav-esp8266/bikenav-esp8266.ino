@@ -1,6 +1,5 @@
 #include <Arduino.h>
-#include <ESP8266WiFi.h>
-#include <WebSocketsServer.h>
+#include <SoftwareSerial.h>
 #include <SPI.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7735.h>
@@ -11,21 +10,26 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-static const char *AP_SSID = "BikeNav";
-static const char *AP_PASS = "bikenav123";
-static const uint16_t WS_PORT = 81;
+// HC-05 Bluetooth (classic SPP)
+// HC-05 TX  -> D6 (GPIO12, D6) [ESP RX]  (direct OK)
+// HC-05 RX  <- D4 (GPIO2, D4) [ESP TX]  via voltage divider (5V -> 3.3V)
+// HC-05 VCC -> 5V (or 3.3V module-dependent), GND -> GND
+// NOTE: do not use D0/D8 as serial pins; D1-D3,D5,D7 used by TFT.
+#define BT_RX D6
+#define BT_TX D4
+#define BT_BAUD 9600
+static const char *BT_NAME = "HC-05";
 
 #define TFT_CS   D2
 #define TFT_DC   D1
 #define TFT_RST  D3
-#define BTN_PIN  D6  // momentary button to GND (optional). toggles direction/map
 
 #define TFT_INIT INITR_GREENTAB
 
 static const unsigned long STALE_MS = 3500;
 
 Adafruit_ST7735 tft = Adafruit_ST7735(TFT_CS, TFT_DC, TFT_RST);
-WebSocketsServer webSocket(WS_PORT);
+SoftwareSerial bt(BT_RX, BT_TX); // RX, TX
 
 struct NavData {
   double lat = 0;
@@ -40,7 +44,7 @@ struct NavData {
   unsigned long ts = 0;
   unsigned long lastRxMs = 0;
   bool everRx = false;
-  int clientCount = 0;
+  int clientCount = 0; // reused as "link" flag for UI (1=BT data seen recently)
   String turn = "head";
   String instr = "Ready";
   String road = "";
@@ -51,8 +55,6 @@ bool dirty = true;
 unsigned long lastDrawMs = 0;
 bool splashMode = true;
 uint8_t viewMode = 1; // 0 = direction, 1 = map (default)
-bool lastBtn = HIGH;
-unsigned long lastBtnMs = 0;
 
 static const uint8_t MAX_PTS = 24;
 int8_t mapX[MAX_PTS];
@@ -111,7 +113,6 @@ void fillRectText(int x, int y, int w, int h, const String &txt, uint8_t size, u
 }
 
 void drawZapoLogo(int x, int y) {
-  // simple Z mark
   tft.drawRoundRect(x, y, 22, 22, 4, COL_ACCENT);
   tft.drawLine(x+5, y+6, x+16, y+6, COL_ACCENT);
   tft.drawLine(x+16, y+6, x+5, y+15, COL_ACCENT2);
@@ -135,18 +136,18 @@ void drawSplash() {
 
   tft.setTextSize(1);
   tft.setTextColor(COL_MUTED, COL_BG);
-  tft.setCursor(14, 58); tft.print("Connect phone WiFi");
+  tft.setCursor(14, 58); tft.print("Pair phone Bluetooth");
   tft.setTextColor(COL_WHITE, COL_BG);
-  tft.setCursor(14, 70); tft.print(AP_SSID);
+  tft.setCursor(14, 70); tft.print(BT_NAME);
   tft.setTextColor(COL_MUTED, COL_BG);
-  tft.setCursor(14, 84); tft.print("Password");
+  tft.setCursor(14, 84); tft.print("Mode");
   tft.setTextColor(COL_WHITE, COL_BG);
-  tft.setCursor(14, 96); tft.print(AP_PASS);
+  tft.setCursor(14, 96); tft.print("Bluetooth SPP");
 
   tft.setTextColor(COL_MUTED, COL_BG);
-  tft.setCursor(14, 112); tft.print("Display IP");
+  tft.setCursor(14, 112); tft.print("Baud");
   tft.setTextColor(COL_ACCENT2, COL_BG);
-  tft.setCursor(14, 124); tft.print(WiFi.softAPIP().toString());
+  tft.setCursor(14, 124); tft.print(String(BT_BAUD));
 
   tft.setTextColor(COL_ACCENT, COL_BG);
   tft.setCursor(14, 140); tft.print("Waiting for phone...");
@@ -228,16 +229,12 @@ void drawMapLayout() {
 }
 
 void drawMapCanvas() {
-  // heading-up mini route view in main area
   tft.fillRect(0, 19, 128, 118, COL_BG);
   tft.drawRoundRect(4, 24, 120, 94, 6, 0x2104);
-  // subtle grid
   for (int y = 34; y < 114; y += 14) tft.drawFastHLine(8, y, 112, 0x1082);
   for (int x = 16; x < 120; x += 20) tft.drawFastVLine(x, 28, 86, 0x1082);
-  // N marker (heading-up)
   tft.setTextSize(1); tft.setTextColor(COL_MUTED, COL_BG); tft.setCursor(8, 28); tft.print("N");
 
-  // route polyline
   if (mapCount >= 2) {
     for (uint8_t i = 0; i < mapCount - 1; i++) {
       int x1 = 64 + (int)mapX[i] * 2;
@@ -264,8 +261,6 @@ void drawMapCanvas() {
     tft.setTextColor(COL_MUTED, COL_BG); tft.setTextSize(1);
     tft.setCursor(28, 66); tft.print("No route");
   }
-
-  // current position marker (bottom-center, heading up)
   tft.fillTriangle(64, 90, 56, 108, 72, 108, COL_ACCENT);
   tft.fillCircle(64, 102, 2, COL_BG);
 }
@@ -281,7 +276,7 @@ void drawDirectionView(bool force) {
   tft.fillRect(0, 0, 128, 18, COL_PANEL);
   tft.setTextSize(1);
   tft.setTextColor(COL_ACCENT, COL_PANEL); tft.setCursor(3, 5); tft.print("ZAPO");
-  tft.setTextColor(COL_WHITE, COL_PANEL); tft.setCursor(30, 5); tft.print("NAV");
+  tft.setTextColor(COL_WHITE, COL_PANEL); tft.setCursor(30, 5); tft.print("BT");
   uint16_t dot = stale ? COL_DANGER : (nav.clientCount > 0 ? COL_ACCENT : COL_WARN);
   tft.fillCircle(98, 9, 3, dot);
   tft.setTextColor(dot, COL_PANEL); tft.setCursor(104, 5);
@@ -319,20 +314,18 @@ void drawDirectionView(bool force) {
     lastInstr = instr;
   }
 
-  String bottom = String(nav.hasDest ? formatDist(nav.distM) : "---") + "  " + String(nav.spdKmh) + "km/h";
-  if (force || lastBottom != bottom || lastFix != (int)nav.fix) {
-    tft.fillRect(0, 138, 128, 22, COL_PANEL);
-    tft.setTextSize(1); tft.setTextColor(nav.fix ? COL_ACCENT2 : COL_WARN, COL_PANEL);
-    tft.setCursor(3,145); tft.print(bottom);
-    tft.setTextColor(COL_MUTED, COL_PANEL); tft.setCursor(104,145); tft.print(nav.fix?"GPS":"...");
-    lastBottom = bottom;
-  }
-  lastDistNext = nav.distNextM; lastHasDest = nav.hasDest?1:0; lastFix = nav.fix?1:0;
+  tft.fillRect(0, 138, 128, 22, COL_PANEL);
+  String bottom = nav.hasDest ? (String("LEFT ") + formatDist(nav.distM)) : "NO DEST";
+  String spd = String(nav.spdKmh) + "k";
+  tft.setTextSize(1); tft.setTextColor(COL_ACCENT2, COL_PANEL); tft.setCursor(3, 146); tft.print(bottom);
+  tft.setTextColor(COL_WHITE, COL_PANEL); tft.setCursor(96, 146); tft.print(spd);
+
+  lastDist = nav.distM; lastDistNext = nav.distNextM; lastSpd = nav.spdKmh;
+  lastClient = nav.clientCount; lastFix = (int)nav.fix; lastHasDest = (int)nav.hasDest; lastStale = (int)stale; lastView = 0;
 }
 
-void drawMapViewScreen(bool force) {
+void drawMapView(bool force) {
   const bool stale = nav.everRx && (millis() - nav.lastRxMs > STALE_MS);
-  const String instr = shortInstr(nav.instr);
   tft.fillRect(0, 0, 128, 18, COL_PANEL);
   tft.setTextSize(1);
   tft.setTextColor(COL_ACCENT, COL_PANEL); tft.setCursor(3, 5); tft.print("ZAPO");
@@ -340,173 +333,122 @@ void drawMapViewScreen(bool force) {
   uint16_t dot = stale ? COL_DANGER : (nav.clientCount > 0 ? COL_ACCENT : COL_WARN);
   tft.fillCircle(98, 9, 3, dot);
   tft.setTextColor(dot, COL_PANEL); tft.setCursor(104, 5);
-  tft.print(stale ? "OLD" : (nav.clientCount > 0 ? "LIVE" : "WAIT"));
+  tft.print(stale ? "OLD" : (nav.clientCount > 0 ? "BT" : "WAIT"));
 
-  if (force || lastDistNext != nav.distNextM || lastTurn != nav.turn || lastHasDest != (int)nav.hasDest || millis() - lastMapDrawMs > 1500) {
+  if (force || lastMapDrawMs == 0 || (millis() - lastMapDrawMs > 1000) || lastHasDest != (int)nav.hasDest) {
     drawMapCanvas();
     lastMapDrawMs = millis();
   }
-  tft.fillRect(6, 26, 116, 18, COL_PANEL);
-  tft.drawRect(6, 26, 116, 18, 0x2104);
-  tft.setTextSize(1); tft.setTextColor(COL_ACCENT2, COL_PANEL);
-  tft.setCursor(10, 31); tft.print(nav.hasDest ? formatDist(nav.distNextM) : "---");
-  tft.setTextColor(COL_WHITE, COL_PANEL);
-  String ss = instr; if (ss.length() > 13) ss = ss.substring(0,12) + ".";
-  tft.setCursor(48, 31); tft.print(ss);
 
-  String bottom = String(nav.hasDest ? formatDist(nav.distM) : "---") + " left " + String(nav.spdKmh) + "km/h";
-  if (force || lastBottom != bottom || lastFix != (int)nav.fix) {
-    tft.fillRect(0, 138, 128, 22, COL_PANEL);
-    tft.setTextSize(1); tft.setTextColor(nav.fix ? COL_ACCENT2 : COL_WARN, COL_PANEL);
-    tft.setCursor(3,145); tft.print(bottom);
-    tft.setTextColor(COL_MUTED, COL_PANEL); tft.setCursor(104,145); tft.print(nav.fix?"GPS":"...");
-    lastBottom = bottom;
-  }
-  lastDistNext = nav.distNextM; lastTurn = nav.turn; lastInstr = instr; lastHasDest = nav.hasDest?1:0; lastFix = nav.fix?1:0;
+  tft.fillRect(0, 138, 128, 22, COL_PANEL);
+  String bottom = nav.hasDest ? (String("NEXT ") + formatDist(nav.distNextM)) : "NO ROUTE";
+  String spd = String(nav.spdKmh) + "k";
+  tft.setTextSize(1); tft.setTextColor(COL_ACCENT2, COL_PANEL); tft.setCursor(3, 146); tft.print(bottom.substring(0,14));
+  tft.setTextColor(COL_WHITE, COL_PANEL); tft.setCursor(96, 146); tft.print(spd);
+
+  lastDist = nav.distM; lastDistNext = nav.distNextM; lastSpd = nav.spdKmh;
+  lastClient = nav.clientCount; lastFix = (int)nav.fix; lastHasDest = (int)nav.hasDest; lastStale = (int)stale; lastView = 1;
 }
 
-void drawUI(bool force) {
-  unsigned long now = millis();
-  bool stale = !nav.everRx || (now - nav.lastRxMs > STALE_MS);
-  (void)stale;
+void draw(bool force=false) {
   if (splashMode) {
-    if (nav.clientCount > 0 || nav.everRx) { splashMode = false; layoutDrawn = false; force = true; }
+    if (nav.everRx) { splashMode = false; layoutDrawn = false; }
     else return;
   }
-  bool layoutForce = force || !layoutDrawn || (int)viewMode != lastView;
-  if (layoutForce) {
+  if (!layoutDrawn || lastView != (int)viewMode) {
     if (viewMode == 1) drawMapLayout(); else drawDirectionLayout();
-    lastView = (int)viewMode;
-    layoutForce = true;
+    force = true;
   }
-  if (viewMode == 1) drawMapViewScreen(layoutForce);
-  else drawDirectionView(layoutForce);
-  layoutDrawn = true;
+  if (viewMode == 1) drawMapView(force); else drawDirectionView(force);
 }
 
-void handleMessage(uint8_t *payload, size_t len) {
+void handleJson(const String &payload) {
   StaticJsonDocument<768> doc;
-  DeserializationError err = deserializeJson(doc, payload, len);
+  DeserializationError err = deserializeJson(doc, payload);
   if (err) return;
 
-  // view command
+  // control message
   if (doc.containsKey("view")) {
-    const char* v = doc["view"];
-    if (v) {
-      viewMode = (String(v) == "map") ? 1 : 0;
-      dirty = true;
-      if (!splashMode) { layoutDrawn = false; }
-    }
-  }
-
-  // map points (heading-up, phone-projected): {"type":"map","pts":[x,y,x,y,...]}
-  if (doc.containsKey("pts")) {
-    JsonArray arr = doc["pts"].as<JsonArray>();
-    mapCount = 0;
-    for (size_t i = 0; i + 1 < arr.size() && mapCount < MAX_PTS; i += 2) {
-      mapX[mapCount] = (int8_t)constrain((int)arr[i].as<int>(), -40, 40);
-      mapY[mapCount] = (int8_t)constrain((int)arr[i+1].as<int>(), -10, 70);
-      mapCount++;
-    }
+    const char* v = doc["view"] | "dir";
+    viewMode = (String(v) == "map") ? 1 : 0;
     dirty = true;
+    return;
+  }
+  if (doc.containsKey("type") && String((const char*)doc["type"]) == "map") {
+    JsonArray pts = doc["pts"].as<JsonArray>();
+    uint8_t n = 0;
+    for (JsonVariant v : pts) {
+      if (n >= MAX_PTS * 2) break;
+      int val = (int)v.as<int>();
+      if ((n % 2) == 0) mapX[n/2] = (int8_t)constrain(val, -127, 127);
+      else mapY[n/2] = (int8_t)constrain(val, -127, 127);
+      n++;
+    }
+    mapCount = n / 2;
+    dirty = true;
+    return;
   }
 
-  if (doc.containsKey("lat")) nav.lat = doc["lat"].as<double>();
-  if (doc.containsKey("lon")) nav.lon = doc["lon"].as<double>();
-  if (doc.containsKey("spdKmh")) nav.spdKmh = doc["spdKmh"].as<int>();
-  if (doc.containsKey("hdg")) nav.hdg = (int)normalizeDeg(doc["hdg"].as<float>());
-  if (doc.containsKey("distM")) nav.distM = doc["distM"].as<int>();
-  if (doc.containsKey("distNextM")) nav.distNextM = doc["distNextM"].as<int>();
-  if (doc.containsKey("arrowDeg")) nav.arrowDeg = (int)normalizeDeg(doc["arrowDeg"].as<float>());
-  if (doc.containsKey("hasDest")) nav.hasDest = doc["hasDest"].as<int>() == 1;
-  if (doc.containsKey("fix")) nav.fix = doc["fix"].as<int>() == 1;
-  if (doc.containsKey("ts")) nav.ts = doc["ts"].as<unsigned long>();
-  if (doc.containsKey("turn")) nav.turn = String((const char*)doc["turn"]);
-  if (doc.containsKey("instr")) nav.instr = String((const char*)doc["instr"]);
-  if (doc.containsKey("road")) nav.road = String((const char*)doc["road"]);
-
+  // nav payload
+  nav.lat = doc["lat"] | nav.lat;
+  nav.lon = doc["lon"] | nav.lon;
+  nav.spdKmh = (int)round((float)(doc["spdKmh"] | (float)nav.spdKmh));
+  nav.hdg = (int)round((float)(doc["hdg"] | (float)nav.hdg));
+  nav.distM = (int)round((float)(doc["distM"] | (float)nav.distM));
+  nav.distNextM = (int)round((float)(doc["distNextM"] | (float)nav.distNextM));
+  nav.arrowDeg = (int)round((float)(doc["arrowDeg"] | (float)nav.arrowDeg));
+  nav.hasDest = (doc["hasDest"] | (int)nav.hasDest) != 0;
+  nav.fix = (doc["fix"] | (int)nav.fix) != 0;
+  nav.turn = String((const char*)(doc["turn"] | nav.turn.c_str()));
+  nav.instr = String((const char*)(doc["instr"] | nav.instr.c_str()));
+  nav.road = String((const char*)(doc["road"] | nav.road.c_str()));
   nav.lastRxMs = millis();
   nav.everRx = true;
+  nav.clientCount = 1;
   dirty = true;
 }
 
-void onWebSocketEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t length) {
-  switch (type) {
-    case WStype_DISCONNECTED:
-      if (nav.clientCount > 0) nav.clientCount--;
-      dirty = true;
-      break;
-    case WStype_CONNECTED:
-      nav.clientCount++;
-      dirty = true;
-      webSocket.sendTXT(num, "{\"type\":\"hello\",\"device\":\"zapo-bikenav\"}");
-      break;
-    case WStype_TEXT:
-      handleMessage(payload, length);
-      break;
-    default:
-      break;
-  }
-}
-
-void handleButton() {
-  bool b = digitalRead(BTN_PIN);
-  if (lastBtn == HIGH && b == LOW && (millis() - lastBtnMs) > 250) {
-    viewMode = (viewMode == 0) ? 1 : 0;
-    dirty = true;
-    layoutDrawn = false;
-    lastBtnMs = millis();
-  }
-  lastBtn = b;
-}
-
 void setup() {
-  Serial.begin(115200);
-  delay(100);
-  pinMode(BTN_PIN, INPUT_PULLUP);
-
+  delay(200);
   tft.initR(TFT_INIT);
-  tft.setRotation(0);
+  tft.setRotation(0); // portrait
   tft.fillScreen(COL_BG);
   tft.setTextWrap(false);
 
-  WiFi.mode(WIFI_AP);
-  WiFi.softAP(AP_SSID, AP_PASS);
-  IPAddress ip = WiFi.softAPIP();
-  Serial.print("AP IP: "); Serial.println(ip);
+  Serial.begin(115200);
+  bt.begin(BT_BAUD);
+  delay(200);
 
-  webSocket.begin();
-  webSocket.onEvent(onWebSocketEvent);
-
-  splashMode = true;
   drawSplash();
+  dirty = false;
 }
 
+String btLine = "";
+
 void loop() {
-  webSocket.loop();
-  handleButton();
-
-  unsigned long now = millis();
-  static bool wasStale = true;
-  bool stale = !nav.everRx || (millis() - nav.lastRxMs > STALE_MS);
-  if (stale != wasStale) { dirty = true; wasStale = stale; }
-
-  if (splashMode) {
-    if (nav.clientCount > 0 || nav.everRx) {
-      splashMode = false;
-      layoutDrawn = false;
-      dirty = true;
+  while (bt.available()) {
+    char c = (char)bt.read();
+    if (c == '\n' || c == '\r') {
+      if (btLine.length() > 0) {
+        handleJson(btLine);
+        btLine = "";
+      }
     } else {
-      delay(10);
-      return;
+      if (btLine.length() < 900) btLine += c;
+      else btLine = ""; // overflow guard
     }
   }
 
-  if (dirty || (now - lastDrawMs > 800)) {
-    drawUI(false);
-    dirty = false;
-    lastDrawMs = now;
+  // link timeout indicator
+  if (nav.everRx) {
+    bool alive = (millis() - nav.lastRxMs) <= STALE_MS;
+    int cc = alive ? 1 : 0;
+    if (cc != nav.clientCount) { nav.clientCount = cc; dirty = true; }
   }
 
-  delay(5);
+  if (dirty && (millis() - lastDrawMs > 200)) {
+    draw(false);
+    dirty = false;
+    lastDrawMs = millis();
+  }
 }

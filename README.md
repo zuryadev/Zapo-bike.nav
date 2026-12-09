@@ -18,6 +18,8 @@ It has two parts:
 - Real map view using OpenStreetMap (`osmdroid`) with current-location marker.
 - Destination selection by map tap or place search (Nominatim, free) — no lat/lon typing.
 - Route preview and turn guidance using OSRM (free routing API).
+- Offline Maps downloader (Kerala/Alappuzha): after download, map tiles + place search + road routing run offline on-device (no internet during navigation). Download requires internet once.
+- Auto reroute when off-route (uses offline graph when pack is active).
 - Sends display-ready navigation JSON every 1 second over WebSocket.
 - Foreground service for reliable GPS updates with the screen off / phone in pocket.
 - Shows speed, heading, next maneuver, distance-to-next, remaining distance, and connection/GPS status.
@@ -69,6 +71,12 @@ If the screen is white or colors are wrong, change `TFT_INIT` and `tft.setRotati
 {"lat":12.97,"lon":77.59,"spdKmh":42,"hdg":180,"distM":1250,"distNextM":200,"arrowDeg":270,"hasDest":1,"fix":1,"turn":"left","instr":"Turn left onto Main Rd","road":"Main Rd","ts":1710000000000}
 ```
 
+## Offline packs (100% offline after download)
+- Open **Maps** in the app, download a region (Kerala/Alappuzha), set it Active.
+- Pack contains MBTiles (map), places DB (search), and GraphHopper graph (road routing) built with GraphHopper 9.1.
+- After pack is active/downloaded, app forces offline mode for map/search/routing/reroute (no runtime network needed). Pack download/manifest refresh is the only network action.
+- Pack build/publish steps: `tools/README_OFFLINE_PACKS.md`.
+
 ## Notes
-- Map/search/routing use free services (OpenStreetMap tiles, Nominatim, OSRM). Routing/search needs internet; if the phone is connected to the ESP WiFi with no internet, fetch route before connecting or keep mobile data active. The app can fall back to bearing-to-destination guidance.
+- Without an offline pack, online services (OSM/Nominatim/OSRM) can be used, but phone must have internet.
 - This is a navigation aid only. Do not interact with the phone while riding.

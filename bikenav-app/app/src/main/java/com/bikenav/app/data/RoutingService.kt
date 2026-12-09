@@ -35,32 +35,20 @@ class RoutingService(private val context: Context? = null) {
 
     suspend fun getRoute(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double): RouteResult? = withContext(Dispatchers.IO) {
         val cached = loadCached(fromLat, fromLon, toLat, toLon)
-        // 1) Offline GraphHopper (if pack graph present)
+        // 1) Offline GraphHopper graph (100% offline road routing when pack graph is installed)
         val gDir = offlineGraphDir
-        val offlineRoutes = if (gDir != null) {
-            try { if (!offlineEngine.isReady()) offlineEngine.load(gDir); offlineEngine.getRoutes(fromLat, fromLon, toLat, toLon) } catch (_: Exception) { emptyList() }
-        } else emptyList()
+        val offlineRoutes: List<RouteResult> = if (gDir != null) {
+            try { if (!offlineEngine.isReady()) offlineEngine.load(gDir); offlineEngine.getRoutes(fromLat, fromLon, toLat, toLon) as List<RouteResult> } catch (_: Exception) { emptyList<RouteResult>() }
+        } else emptyList<RouteResult>()
         if (offlineRoutes.isNotEmpty()) {
             saveCached(fromLat, fromLon, toLat, toLon, offlineRoutes.first())
             return@withContext offlineRoutes.first()
         }
 
-        // 2) Online OSRM if allowed
-        val online = if (offlineOnly) null else try {
-            val url = "https://router.project-osrm.org/route/v1/driving/$fromLon,$fromLat;$toLon,$toLat?overview=full&geometries=geojson&steps=true"
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", "BikeNavApp/1.0 (personal navigation display)")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) null
-                else {
-                    val body = resp.body?.string()
-                    if (body == null) null else parseOsrm(body)
-                }
-            }
-        } catch (_: Exception) { null }
+        // 2) Online OSRM only when explicitly online
+        val online = if (offlineOnly) null else try { fetchOsrmRoutes(fromLat, fromLon, toLat, toLon, alternatives = false).firstOrNull() } catch (_: Exception) { null }
 
+        // 3) Offline fallback: cached route else straight-line (no internet)
         val result = online ?: cached ?: buildOfflineRoute(fromLat, fromLon, toLat, toLon)
         if (online != null) saveCached(fromLat, fromLon, toLat, toLon, online)
         result
@@ -68,11 +56,16 @@ class RoutingService(private val context: Context? = null) {
 
     suspend fun getRouteOptions(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double): List<RouteResult> = withContext(Dispatchers.IO) {
         val gDir = offlineGraphDir
-        val offlineRoutes = if (gDir != null) {
-            try { if (!offlineEngine.isReady()) offlineEngine.load(gDir); offlineEngine.getRoutes(fromLat, fromLon, toLat, toLon) } catch (_: Exception) { emptyList() }
-        } else emptyList()
+        val offlineRoutes: List<RouteResult> = if (gDir != null) {
+            try { if (!offlineEngine.isReady()) offlineEngine.load(gDir); offlineEngine.getRoutes(fromLat, fromLon, toLat, toLon) as List<RouteResult> } catch (_: Exception) { emptyList<RouteResult>() }
+        } else emptyList<RouteResult>()
         if (offlineRoutes.isNotEmpty()) return@withContext offlineRoutes
 
+        val online = if (offlineOnly) emptyList() else try { fetchOsrmRoutes(fromLat, fromLon, toLat, toLon, alternatives = true) } catch (_: Exception) { emptyList() }
+        if (online.isNotEmpty()) {
+            saveCached(fromLat, fromLon, toLat, toLon, online.first())
+            return@withContext online
+        }
         val primary = getRoute(fromLat, fromLon, toLat, toLon)
         if (primary != null) listOf(primary) else emptyList()
     }
@@ -124,42 +117,59 @@ class RoutingService(private val context: Context? = null) {
         return RouteResult(distanceM = dist, durationS = duration, steps = steps, geometry = pts)
     }
 
-    private fun parseOsrm(body: String): RouteResult? {
-        val root = gson.fromJson(body, Map::class.java) ?: return null
-        if (root["code"] != "Ok") return null
-        val routes = root["routes"] as? List<*> ?: return null
-        val route = routes.firstOrNull() as? Map<*, *> ?: return null
-        val distance = (route["distance"] as? Number)?.toFloat() ?: 0f
-        val duration = (route["duration"] as? Number)?.toFloat() ?: 0f
-        val geometry = ((route["geometry"] as? Map<*, *>)?.get("coordinates") as? List<*>)?.mapNotNull { p ->
-            val pair = p as? List<*> ?: return@mapNotNull null
-            val lon = (pair.getOrNull(0) as? Number)?.toDouble() ?: return@mapNotNull null
-            val lat = (pair.getOrNull(1) as? Number)?.toDouble() ?: return@mapNotNull null
-            lat to lon
-        } ?: emptyList()
-
-        val steps = mutableListOf<RouteStep>()
-        val legs = route["legs"] as? List<*> ?: emptyList<Any>()
-        for (leg in legs) {
-            val legMap = leg as? Map<*, *> ?: continue
-            val legSteps = legMap["steps"] as? List<*> ?: continue
-            for (s in legSteps) {
-                val sm = s as? Map<*, *> ?: continue
-                val maneuver = sm["maneuver"] as? Map<*, *>
-                val type = maneuver?.get("type") as? String
-                val modifier = maneuver?.get("modifier") as? String
-                val loc = maneuver?.get("location") as? List<*>
-                val mLon = (loc?.getOrNull(0) as? Number)?.toDouble() ?: 0.0
-                val mLat = (loc?.getOrNull(1) as? Number)?.toDouble() ?: 0.0
-                val name = (sm["name"] as? String).orEmpty()
-                val dist = (sm["distance"] as? Number)?.toFloat() ?: 0f
-                val turn = NavMath.turnFromModifier(modifier, type)
-                val instruction = buildInstruction(type, modifier, name)
-                steps.add(RouteStep(instruction = instruction, turn = turn, distanceM = dist, lat = mLat, lon = mLon, road = name))
-            }
+    private fun fetchOsrmRoutes(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double, alternatives: Boolean): List<RouteResult> {
+        val alt = if (alternatives) "true" else "false"
+        val url = "https://router.project-osrm.org/route/v1/driving/$fromLon,$fromLat;$toLon,$toLat?overview=full&geometries=geojson&steps=true&alternatives=$alt"
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "BikeNavApp/1.0 (personal navigation display)")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val body = resp.body?.string() ?: return emptyList()
+            return parseOsrm(body)
         }
-        if (steps.isEmpty()) return null
-        return RouteResult(distanceM = distance, durationS = duration, steps = steps, geometry = geometry)
+    }
+
+    private fun parseOsrm(body: String): List<RouteResult> {
+        val root = gson.fromJson(body, Map::class.java) ?: return emptyList()
+        if (root["code"] != "Ok") return emptyList()
+        val routes = root["routes"] as? List<*> ?: return emptyList()
+        val out = ArrayList<RouteResult>()
+        for (r in routes) {
+            val route = r as? Map<*, *> ?: continue
+            val distance = (route["distance"] as? Number)?.toFloat() ?: 0f
+            val duration = (route["duration"] as? Number)?.toFloat() ?: 0f
+            val geometry = ((route["geometry"] as? Map<*, *>)?.get("coordinates") as? List<*>)?.mapNotNull { p ->
+                val pair = p as? List<*> ?: return@mapNotNull null
+                val lon = (pair.getOrNull(0) as? Number)?.toDouble() ?: return@mapNotNull null
+                val lat = (pair.getOrNull(1) as? Number)?.toDouble() ?: return@mapNotNull null
+                lat to lon
+            } ?: emptyList()
+
+            val steps = mutableListOf<RouteStep>()
+            val legs = route["legs"] as? List<*> ?: emptyList<Any>()
+            for (leg in legs) {
+                val legMap = leg as? Map<*, *> ?: continue
+                val legSteps = legMap["steps"] as? List<*> ?: continue
+                for (s in legSteps) {
+                    val sm = s as? Map<*, *> ?: continue
+                    val maneuver = sm["maneuver"] as? Map<*, *>
+                    val type = maneuver?.get("type") as? String
+                    val modifier = maneuver?.get("modifier") as? String
+                    val loc = maneuver?.get("location") as? List<*>
+                    val mLon = (loc?.getOrNull(0) as? Number)?.toDouble() ?: 0.0
+                    val mLat = (loc?.getOrNull(1) as? Number)?.toDouble() ?: 0.0
+                    val name = (sm["name"] as? String).orEmpty()
+                    val dist = (sm["distance"] as? Number)?.toFloat() ?: 0f
+                    val turn = NavMath.turnFromModifier(modifier, type)
+                    val instruction = buildInstruction(type, modifier, name)
+                    steps.add(RouteStep(instruction = instruction, turn = turn, distanceM = dist, lat = mLat, lon = mLon, road = name))
+                }
+            }
+            if (steps.isNotEmpty()) out.add(RouteResult(distanceM = distance, durationS = duration, steps = steps, geometry = geometry))
+        }
+        return out
     }
 
     private fun buildInstruction(type: String?, modifier: String?, name: String?): String {

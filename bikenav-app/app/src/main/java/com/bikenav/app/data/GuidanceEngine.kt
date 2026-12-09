@@ -17,6 +17,45 @@ class GuidanceEngine {
         stepIndex = 0
     }
 
+    fun isOffRoute(lat: Double, lon: Double): Boolean {
+        val r = route ?: return false
+        if (r.geometry.size < 2) return false
+        // distance from point to polyline segments (approximate)
+        var best = Float.MAX_VALUE
+        val start = maxOf(0, minOf(stepIndex * 2, r.geometry.lastIndex))
+        val end = minOf(r.geometry.lastIndex, start + 60)
+        var i = start
+        while (i < end) {
+            val a = r.geometry[i]
+            val b = r.geometry[i + 1]
+            best = minOf(best, distancePointToSegmentMeters(lat, lon, a.first, a.second, b.first, b.second))
+            i++
+        }
+        // also check near current/next step
+        for (idx in stepIndex..minOf(stepIndex + 2, r.steps.lastIndex)) {
+            val st = r.steps[idx]
+            best = minOf(best, NavMath.distanceMeters(lat, lon, st.lat, st.lon))
+        }
+        return best > 55f
+    }
+
+    private fun distancePointToSegmentMeters(pLat: Double, pLon: Double, aLat: Double, aLon: Double, bLat: Double, bLon: Double): Float {
+        // local flat approximation around point
+        val cos = Math.cos(Math.toRadians(pLat))
+        val ax = 0.0; val ay = 0.0
+        val bx = (bLon - aLon) * cos * 111320.0
+        val by = (bLat - aLat) * 110540.0
+        val px = (pLon - aLon) * cos * 111320.0
+        val py = (pLat - aLat) * 110540.0
+        val ab2 = bx * bx + by * by
+        val t = if (ab2 <= 0.0001) 0.0 else (((px * bx + py * by) / ab2).coerceIn(0.0, 1.0))
+        val cx = ax + bx * t
+        val cy = ay + by * t
+        val dx = px - cx
+        val dy = py - cy
+        return Math.sqrt(dx * dx + dy * dy).toFloat()
+    }
+
     fun mapPoints(lat: Double, lon: Double, headingDeg: Float, dest: Destination?): List<Int> {
         val pts = ArrayList<Int>()
         fun addPoint(pLat: Double, pLon: Double) {

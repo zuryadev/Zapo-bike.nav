@@ -65,15 +65,22 @@ class OfflinePackManager(private val context: Context) {
 
     suspend fun loadManifest(force: Boolean = false): PackManifest = withContext(Dispatchers.IO) {
         val cache = File(root, "manifest.json")
-        if (!force && cache.exists()) {
+        if (cache.exists()) {
             try {
                 val m = gson.fromJson(cache.readText(), PackManifest::class.java)
                 if (m != null && m.packs.isNotEmpty()) {
                     _manifest.value = m
                     refreshStatuses()
-                    return@withContext m
+                    if (!force) return@withContext m
                 }
             } catch (_: Exception) {}
+        }
+        if (!force) {
+            // Offline-first: don't hit network on startup; use built-in manifest.
+            val builtIn = builtInManifest()
+            _manifest.value = builtIn
+            refreshStatuses()
+            return@withContext builtIn
         }
         try {
             val req = Request.Builder().url(manifestUrl)
@@ -89,16 +96,12 @@ class OfflinePackManager(private val context: Context) {
                 return@withContext m
             }
         } catch (_: Exception) {
-            if (cache.exists()) {
-                try {
-                    val m = gson.fromJson(cache.readText(), PackManifest::class.java)
-                    if (m != null) { _manifest.value = m; refreshStatuses(); return@withContext m }
-                } catch (_: Exception) {}
+            if (_manifest.value.packs.isEmpty()) {
+                val builtIn = builtInManifest()
+                _manifest.value = builtIn
             }
-            val builtIn = builtInManifest()
-            _manifest.value = builtIn
             refreshStatuses()
-            return@withContext builtIn
+            return@withContext _manifest.value
         }
     }
 
@@ -174,28 +177,36 @@ class OfflinePackManager(private val context: Context) {
 
     private fun downloadFile(url: String, dest: File, onProgress: (Float) -> Unit) {
         val req = Request.Builder().url(url).header("User-Agent", "BikeNavApp/1.0").build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} for ${dest.name}")
-            val body = resp.body ?: throw IllegalStateException("Empty body")
-            val total = body.contentLength().coerceAtLeast(1L)
-            val tmp = File(dest.parentFile, dest.name + ".tmp")
-            body.byteStream().use { input ->
-                FileOutputStream(tmp).use { out ->
-                    val buf = ByteArray(8192)
-                    var read: Int
-                    var done = 0L
-                    var last = 0L
-                    while (input.read(buf).also { read = it } != -1) {
-                        out.write(buf, 0, read)
-                        done += read
-                        val now = System.currentTimeMillis()
-                        if (now - last > 400) { onProgress(done.toFloat() / total.toFloat()); last = now }
+        val tmp = File(dest.parentFile, dest.name + ".tmp")
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} for ${dest.name}. Pack asset not published at: ${url}")
+                val body = resp.body ?: throw IllegalStateException("Empty body for ${dest.name}")
+                val total = body.contentLength().coerceAtLeast(1L)
+                body.byteStream().use { input ->
+                    FileOutputStream(tmp).use { out ->
+                        val buf = ByteArray(8192)
+                        var read: Int
+                        var done = 0L
+                        var last = 0L
+                        while (input.read(buf).also { read = it } != -1) {
+                            out.write(buf, 0, read)
+                            done += read
+                            val now = System.currentTimeMillis()
+                            if (now - last > 400) { onProgress(done.toFloat() / total.toFloat()); last = now }
+                        }
                     }
                 }
             }
             if (dest.exists()) dest.delete()
-            tmp.renameTo(dest)
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
             onProgress(1f)
+        } catch (e: Exception) {
+            tmp.delete()
+            throw IllegalStateException("${e.message ?: "Download failed"} (${dest.name})", e)
         }
     }
 

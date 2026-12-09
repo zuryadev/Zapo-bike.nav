@@ -18,7 +18,9 @@ import com.bikenav.app.data.GpsTracker
 import com.bikenav.app.data.LinkStatus
 import com.bikenav.app.data.NavState
 import com.bikenav.app.data.RouteResult
-import com.bikenav.app.data.WsClient
+import com.bikenav.app.data.OfflinePackManager
+import com.bikenav.app.data.RoutingService
+import com.bikenav.app.data.BtClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,11 +30,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 class NavForegroundService : Service() {
     companion object {
         const val CHANNEL_ID = "bikenav_nav"
         const val ACTION_START = "com.bikenav.app.START"
+        const val ACTION_CONNECT = "com.bikenav.app.CONNECT"
         const val ACTION_STOP = "com.bikenav.app.STOP"
         const val ACTION_DEST = "com.bikenav.app.DEST"
         const val EXTRA_NAME = "name"
@@ -47,12 +51,19 @@ class NavForegroundService : Service() {
         val statusText = MutableStateFlow("Idle")
 
         private var gps: GpsTracker? = null
-        private var ws: WsClient? = null
+        private var bt: BtClient? = null
         @Volatile private var desiredMode: String = "dir"
 
         fun start(ctx: Context, host: String) {
             val i = Intent(ctx, NavForegroundService::class.java).apply {
                 action = ACTION_START
+                putExtra(EXTRA_HOST, host)
+            }
+            ctx.startForegroundService(i)
+        }
+        fun connect(ctx: Context, host: String) {
+            val i = Intent(ctx, NavForegroundService::class.java).apply {
+                action = ACTION_CONNECT
                 putExtra(EXTRA_HOST, host)
             }
             ctx.startForegroundService(i)
@@ -76,8 +87,8 @@ class NavForegroundService : Service() {
         fun setRoute(route: RouteResult?) {
             gps?.setRoute(route)
         }
-        fun sendMode(mode: String) { desiredMode = mode; ws?.sendMode(mode) }
-        fun sendMapPoints(points: List<Int>) { ws?.sendMapPoints(points) }
+        fun sendMode(mode: String) { desiredMode = mode; bt?.sendMode(mode) }
+        fun sendMapPoints(points: List<Int>) { bt?.sendMapPoints(points) }
         fun desiredMode(): String = desiredMode
         fun ensureTracker(context: Context): GpsTracker {
             if (gps == null) gps = GpsTracker(context.applicationContext)
@@ -87,13 +98,17 @@ class NavForegroundService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var sendJob: Job? = null
+    private var rerouteJob: Job? = null
+    private var rerouter: RoutingService? = null
+    @Volatile private var lastRerouteMs: Long = 0L
+    @Volatile private var lastRouteKey: String = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         if (gps == null) gps = GpsTracker(applicationContext)
-        if (ws == null) ws = WsClient()
+        if (bt == null) bt = BtClient(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -111,6 +126,10 @@ class NavForegroundService : Service() {
                 )
                 gps?.setDestination(dest)
             }
+            ACTION_CONNECT -> {
+                val host = intent.getStringExtra(EXTRA_HOST) ?: DestinationStore(applicationContext).getHost()
+                connectOnly(host)
+            }
             ACTION_START, null -> {
                 val host = intent?.getStringExtra(EXTRA_HOST) ?: DestinationStore(applicationContext).getHost()
                 startNav(host)
@@ -119,17 +138,56 @@ class NavForegroundService : Service() {
         return START_STICKY
     }
 
+    private fun connectOnly(host: String) {
+        try {
+            createChannel()
+            startForeground(1, buildNotification("Connecting to display..."))
+            val w = bt ?: BtClient(applicationContext).also { bt = it }
+            if (!running.value) {
+                statusText.value = "Connecting to ESP..."
+                sendJob?.cancel()
+                sendJob = scope.launch {
+                    launch {
+                        try { w.status.collect { linkStatus.value = it } } catch (_: Exception) {}
+                    }
+                    while (!running.value) {
+                        val ls = w.status.value
+                        statusText.value = when (ls) {
+                            LinkStatus.CONNECTED -> "ESP connected. Ready to start."
+                            LinkStatus.CONNECTING -> "Connecting to ESP..."
+                            LinkStatus.ERROR -> "ESP connection error. Retrying..."
+                            LinkStatus.DISCONNECTED -> "Disconnected"
+                        }
+                        try {
+                            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                            nm.notify(1, buildNotification(statusText.value))
+                        } catch (_: Exception) {}
+                        delay(1000)
+                    }
+                }
+            }
+            w.connect(host)
+        } catch (e: Exception) {
+            statusText.value = "Connect failed: ${e.message ?: "error"}"
+            linkStatus.value = LinkStatus.ERROR
+            try {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(1, buildNotification(statusText.value))
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun startNav(host: String) {
         createChannel()
         startForeground(1, buildNotification("Connecting to display..."))
+        val w = bt ?: BtClient(applicationContext).also { bt = it }
+        val g = gps ?: GpsTracker(applicationContext).also { gps = it }
         if (running.value) {
-            ws?.connect(host)
+            w.connect(host)
             return
         }
         running.value = true
         statusText.value = "Starting GPS..."
-        val g = gps ?: GpsTracker(applicationContext).also { gps = it }
-        val w = ws ?: WsClient().also { ws = it }
         g.start()
         w.connect(host)
         w.sendMode(desiredMode)
@@ -141,6 +199,7 @@ class NavForegroundService : Service() {
             while (running.value) {
                 val s = g.state.value
                 val ls = w.status.value
+                maybeReroute(g, s)
                 val sent = if (ls == LinkStatus.CONNECTED) w.send(s) else false
                 // send map points periodically
                 if (ls == LinkStatus.CONNECTED && tick % 3 == 0) {
@@ -171,12 +230,52 @@ class NavForegroundService : Service() {
     private fun stopNav() {
         running.value = false
         sendJob?.cancel()
+        rerouteJob?.cancel()
         gps?.stop()
-        ws?.disconnect()
+        bt?.disconnect()
         statusText.value = "Idle"
         linkStatus.value = LinkStatus.DISCONNECTED
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun ensureRerouter(): RoutingService {
+        val existing = rerouter
+        if (existing != null) return existing
+        val rr = RoutingService(applicationContext)
+        val pm = OfflinePackManager(applicationContext)
+        // offline-first: use downloaded graph when present; OSRM only when no offline pack
+        rr.loadOfflineGraph(pm.activeGraphDir())
+        rr.offlineOnly = pm.getActivePackId()?.let { pm.isDownloaded(it) } == true
+        rerouter = rr
+        return rr
+    }
+
+    private fun maybeReroute(g: GpsTracker, s: NavState) {
+        val dest = s.destination ?: return
+        if (!s.hasFix) return
+        val key = "${dest.lat},${dest.lon}"
+        if (key != lastRouteKey) { lastRouteKey = key; lastRerouteMs = 0L }
+        if (s.distanceM <= 35f) return
+        val hasRoute = g.guidance.route != null
+        val offRoute = if (hasRoute) g.guidance.isOffRoute(s.lat, s.lon) else true
+        val now = System.currentTimeMillis()
+        val minGap = if (hasRoute) 20_000L else 30_000L
+        if (!offRoute || (now - lastRerouteMs) < minGap) return
+        if (rerouteJob?.isActive == true) return
+        lastRerouteMs = now
+        rerouteJob = scope.launch {
+            try {
+                val rr = ensureRerouter()
+                val pm = OfflinePackManager(applicationContext)
+                val hasPack = pm.getActivePackId()?.let { pm.isDownloaded(it) } == true
+                rr.offlineOnly = hasPack
+                rr.loadOfflineGraph(pm.activeGraphDir())
+                val route = rr.getRoute(s.lat, s.lon, dest.lat, dest.lon) ?: return@launch
+                g.setRoute(route)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun createChannel() {

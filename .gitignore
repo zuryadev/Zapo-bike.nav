@@ -15,3 +15,12 @@ captures/
 .externalNativeBuild/
 *.log
 *.hprof
+
+/bikenav-esp8266/build/
+/offline-packs/build/
+/tools/graphhopper-web-9.1.jar
+/tools/southern-zone-latest.osm.pbf
+/bikenav-app/.gradle/
+/bikenav-app/build/
+/bikenav-app/app/build/
+/bikenav-app/local.properties

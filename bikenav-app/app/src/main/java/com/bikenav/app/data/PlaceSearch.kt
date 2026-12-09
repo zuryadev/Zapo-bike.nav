@@ -86,6 +86,7 @@ class PlaceSearch(private val context: Context? = null) {
     }
 
     fun rememberPlace(p: PlaceResult) { cacheResults(p.name, listOf(p)) }
+    fun hasOfflineData(): Boolean = (offlineDbFile?.exists() == true) || loadCache().isNotEmpty()
 
     private fun cacheResults(query: String, results: List<PlaceResult>) {
         val p = prefs ?: return

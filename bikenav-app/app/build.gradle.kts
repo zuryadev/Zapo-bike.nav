@@ -62,4 +62,14 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("com.google.code.gson:gson:2.11.0")
     implementation("org.osmdroid:osmdroid-android:6.1.18")
+
+    // Offline on-device routing (GraphHopper). Graph packs must be built with matching version.
+    implementation("com.graphhopper:graphhopper-core:9.1") {
+        exclude(group = "com.google.protobuf", module = "protobuf-java")
+        exclude(group = "org.openstreetmap.osmosis", module = "osmosis-osm-binary")
+        exclude(group = "org.apache.xmlgraphics", module = "xmlgraphics-commons")
+    }
+    implementation("org.locationtech.jts:jts-core:1.19.0")
+    implementation("org.slf4j:slf4j-android:1.7.36")
 }
+

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -65,6 +66,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -85,6 +87,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.bikenav.app.data.Destination
 import com.bikenav.app.data.DestinationStore
+import com.bikenav.app.data.BtClient
 import com.bikenav.app.data.LinkStatus
 import com.bikenav.app.data.NavMath
 import com.bikenav.app.data.NavState
@@ -148,7 +151,8 @@ fun NavRoot() {
     var routeOptions by remember { mutableStateOf<List<RouteResult>>(emptyList()) }
     var selectedRouteIndex by rememberSaveable { mutableStateOf(0) }
 
-    var host by rememberSaveable { mutableStateOf(store.getHost()) }
+    var host by rememberSaveable { mutableStateOf(store.getHost().let { if (it.contains(":")) "HC-05" else it }) }
+    val bonded = remember { mutableStateListOf<String>().apply { addAll(BtClient.bondedNames(context)) } }
     var showSettings by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
@@ -170,6 +174,10 @@ fun NavRoot() {
     fun requestPerms() {
         val perms = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+            perms.add(Manifest.permission.BLUETOOTH_SCAN)
+        }
         permissionLauncher.launch(perms.toTypedArray())
     }
 
@@ -178,21 +186,25 @@ fun NavRoot() {
     val localNav by tracker.state.collectAsState()
     val mapNav = if (running) nav else localNav
 
+    fun syncOfflineState() {
+        val hasPack = activePackId?.let { packManager.isDownloaded(it) } == true
+        val forceOffline = offlineMap || hasPack
+        store.setOffline(offlineMap)
+        searcher.offlineOnly = forceOffline
+        router.offlineOnly = forceOffline
+        searcher.offlineDbFile = packManager.activePlacesDb()
+        router.loadOfflineGraph(packManager.activeGraphDir())
+    }
+
     LaunchedEffect(Unit) {
+        // Load cached/built-in manifest (no hard dependency on network)
         packManager.loadManifest(false)
         val id = packManager.getActivePackId()
         activePackId = id
-        searcher.offlineDbFile = packManager.activePlacesDb()
-        searcher.offlineOnly = store.getOffline()
-        router.offlineOnly = store.getOffline()
-        router.loadOfflineGraph(packManager.activeGraphDir())
+        syncOfflineState()
     }
-    LaunchedEffect(offlineMap, activePackId) {
-        store.setOffline(offlineMap)
-        searcher.offlineOnly = offlineMap
-        router.offlineOnly = offlineMap
-        searcher.offlineDbFile = packManager.activePlacesDb()
-        router.loadOfflineGraph(packManager.activeGraphDir())
+    LaunchedEffect(offlineMap, activePackId, packStatuses) {
+        syncOfflineState()
     }
 
     DisposableEffect(lifecycle) {
@@ -258,8 +270,21 @@ fun NavRoot() {
             statuses = packStatuses,
             activePackId = activePackId,
             onDismiss = { showOfflineMaps = false },
-            onRefresh = { scope.launch { packManager.loadManifest(true) } },
-            onDownload = { p -> scope.launch { runCatching { packManager.downloadPack(p) }; activePackId = packManager.getActivePackId(); searcher.offlineDbFile = packManager.activePlacesDb(); router.loadOfflineGraph(packManager.activeGraphDir()) } },
+            onRefresh = {
+                scope.launch {
+                    val res = runCatching { packManager.loadManifest(true) }
+                    if (res.isFailure) Toast.makeText(context, "Manifest refresh failed: ${res.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                }
+            },
+            onDownload = { p ->
+                scope.launch {
+                    val res = runCatching { packManager.downloadPack(p) }
+                    if (res.isFailure) Toast.makeText(context, "Download failed: ${res.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                    activePackId = packManager.getActivePackId()
+                    searcher.offlineDbFile = packManager.activePlacesDb()
+                    router.loadOfflineGraph(packManager.activeGraphDir())
+                }
+            },
             onDelete = { id -> packManager.deletePack(id); activePackId = packManager.getActivePackId(); searcher.offlineDbFile = packManager.activePlacesDb(); router.loadOfflineGraph(packManager.activeGraphDir()) },
             onSelect = { id -> packManager.setActivePackId(id); activePackId = id; searcher.offlineDbFile = packManager.activePlacesDb(); router.loadOfflineGraph(packManager.activeGraphDir()) }
         )
@@ -321,6 +346,8 @@ fun NavRoot() {
                         nav = mapNav,
                         destination = selectedDest,
                         route = route,
+                        routeOptions = routeOptions,
+                        selectedRouteIndex = selectedRouteIndex,
                         follow = follow,
                         offline = offlineMap,
                         mbtilesPath = packManager.activeMbtiles()?.absolutePath,
@@ -357,7 +384,7 @@ fun NavRoot() {
                         val statusColor = when { !running -> Muted; link == LinkStatus.CONNECTED && mapNav.hasFix -> Accent; link == LinkStatus.CONNECTED || mapNav.hasFix -> Warn; else -> Danger }
                         Box(Modifier.size(8.dp).clip(CircleShape).background(statusColor))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (running) "LIVE" else "IDLE", color = statusColor, style = MaterialTheme.typography.labelSmall)
+                        Text(if (link == LinkStatus.CONNECTED) "BT" else if (running) "LIVE" else "IDLE", color = statusColor, style = MaterialTheme.typography.labelSmall)
                     }
                     Text(mapNav.instruction, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(
@@ -366,12 +393,16 @@ fun NavRoot() {
                         color = Muted, style = MaterialTheme.typography.bodySmall
                     )
                     if (routeOptions.size > 1) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Routes (tap to use)", color = Muted, style = MaterialTheme.typography.labelSmall)
                             routeOptions.forEachIndexed { i, r ->
                                 val sel = i == selectedRouteIndex
-                                Button(onClick = { selectRoute(i) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                Button(onClick = { selectRoute(i) }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = if (sel) Accent2 else Panel2, contentColor = if (sel) Color(0xFF062016) else Color.White)) {
-                                    Text("${(r.distanceM/1000f).format1()} km", style = MaterialTheme.typography.labelSmall)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text(if (sel) "Route ${i + 1} (selected)" else "Route ${i + 1}", style = MaterialTheme.typography.labelMedium)
+                                        Text("${(r.distanceM/1000f).format1()} km • ${(r.durationS/60f).toInt()} min", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                             }
                         }
@@ -393,6 +424,18 @@ fun NavRoot() {
                     onClick = {
                         if (!hasLocationPermission(context) || !hasNotifPermission(context)) { requestPerms(); return@Button }
                         store.setHost(host)
+                        runCatching { NavForegroundService.connect(context, host) }
+                            .onFailure { Toast.makeText(context, "Connect failed: ${it.message}", Toast.LENGTH_LONG).show() }
+                    },
+                    enabled = link != LinkStatus.CONNECTED,
+                    modifier = Modifier.weight(0.9f).height(52.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent2, contentColor = Color(0xFF062016), disabledContainerColor = Color(0xFF1E3B47))
+                ) { Icon(Icons.Rounded.Settings, null); Spacer(Modifier.width(6.dp)); Text(if (link == LinkStatus.CONNECTING) "CONNECTING" else "CONNECT BT") }
+                Button(
+                    onClick = {
+                        if (!hasLocationPermission(context) || !hasNotifPermission(context)) { requestPerms(); return@Button }
+                        if (link != LinkStatus.CONNECTED) { Toast.makeText(context, "Connect to HC-05 Bluetooth first", Toast.LENGTH_SHORT).show(); return@Button }
+                        store.setHost(host)
                         NavForegroundService.start(context, host)
                         NavForegroundService.setDestination(context, selectedDest)
                         NavForegroundService.setRoute(route)
@@ -400,14 +443,14 @@ fun NavRoot() {
                         val pts = tracker.guidance.mapPoints(mapNav.lat, mapNav.lon, mapNav.headingDeg, selectedDest)
                         NavForegroundService.sendMapPoints(pts)
                     },
-                    enabled = !running,
+                    enabled = !running && link == LinkStatus.CONNECTED,
                     modifier = Modifier.weight(1f).height(52.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color(0xFF062016), disabledContainerColor = Color(0xFF29423B))
                 ) { Icon(Icons.Rounded.PlayArrow, null); Spacer(Modifier.width(6.dp)); Text("START") }
                 Button(
                     onClick = { NavForegroundService.stop(context) },
-                    enabled = running,
-                    modifier = Modifier.weight(1f).height(52.dp),
+                    enabled = running || link == LinkStatus.CONNECTED,
+                    modifier = Modifier.weight(0.8f).height(52.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A1E1E), contentColor = Danger, disabledContainerColor = Color(0xFF231818))
                 ) { Icon(Icons.Rounded.Stop, null); Spacer(Modifier.width(6.dp)); Text("STOP") }
             }
@@ -431,7 +474,9 @@ fun NavRoot() {
     }
 
     if (showSettings) {
-        SettingsDialog(host = host, onHostChange = { host = it }, onDismiss = { store.setHost(host); showSettings = false })
+        SettingsDialog(host = host, onHostChange = { host = it }, bonded = bonded, onRefreshBonded = {
+            bonded.clear(); bonded.addAll(BtClient.bondedNames(context))
+        }, onDismiss = { store.setHost(host); showSettings = false })
     }
 }
 
@@ -448,12 +493,13 @@ fun MiniFab(icon: @Composable () -> Unit, onClick: () -> Unit) {
 }
 
 @Composable
-fun OsmdroidMap(nav: NavState, destination: Destination?, route: RouteResult?, follow: Boolean, offline: Boolean, mbtilesPath: String?, onMapTap: (Double, Double) -> Unit) {
+fun OsmdroidMap(nav: NavState, destination: Destination?, route: RouteResult?, routeOptions: List<RouteResult> = emptyList(), selectedRouteIndex: Int = 0, follow: Boolean, offline: Boolean, mbtilesPath: String?, onMapTap: (Double, Double) -> Unit) {
     val context = LocalContext.current
     val mapView = remember {
         MapView(context).apply {
             setTileSource(TileSourceFactory.MAPNIK)
             setMultiTouchControls(true)
+            setUseDataConnection(false) // avoid OSM tile-policy blocks; enabled only when explicitly online
             controller.setZoom(16.0)
             controller.setCenter(GeoPoint(20.5937, 78.9629))
         }
@@ -466,7 +512,6 @@ fun OsmdroidMap(nav: NavState, destination: Destination?, route: RouteResult?, f
     }
 
     AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize(), update = { map ->
-        val wantOffline = offline || mbtilesPath != null
         if (mbtilesPath != null && mbtilesPath != loadedMbtiles) {
             try {
                 val f = java.io.File(mbtilesPath)
@@ -476,15 +521,12 @@ fun OsmdroidMap(nav: NavState, destination: Destination?, route: RouteResult?, f
                         arrayOf(f)
                     )
                     map.tileProvider = provider
-                    map.setUseDataConnection(false)
                     loadedMbtiles = mbtilesPath
                 }
             } catch (_: Exception) { /* fallback */ }
-        } else if (mbtilesPath == null) {
-            map.setUseDataConnection(!offline)
-        } else {
-            map.setUseDataConnection(false)
         }
+        // 100% offline after download: never use network when offline mode or offline pack active
+        map.setUseDataConnection(!offline && mbtilesPath == null)
         // tap handler
         map.overlays.removeAll { it is org.osmdroid.views.overlay.MapEventsOverlay }
         val receiver = object : org.osmdroid.events.MapEventsReceiver {
@@ -520,13 +562,26 @@ fun OsmdroidMap(nav: NavState, destination: Destination?, route: RouteResult?, f
             }
             map.overlays.add(dm)
         }
-        if (route != null && route.geometry.isNotEmpty()) {
-            val line = Polyline().apply {
-                outlinePaint.color = android.graphics.Color.parseColor("#59D9FF")
-                outlinePaint.strokeWidth = 10f
-                setPoints(route.geometry.map { GeoPoint(it.first, it.second) })
+        val opts = if (routeOptions.isNotEmpty()) routeOptions else listOfNotNull(route)
+        if (opts.isNotEmpty()) {
+            opts.forEachIndexed { i, r ->
+                if (r.geometry.isEmpty() || i == selectedRouteIndex) return@forEachIndexed
+                val alt = Polyline().apply {
+                    outlinePaint.color = android.graphics.Color.parseColor("#7A8AA0")
+                    outlinePaint.strokeWidth = 7f
+                    setPoints(r.geometry.map { GeoPoint(it.first, it.second) })
+                }
+                map.overlays.add(alt)
             }
-            map.overlays.add(line)
+            val sel = opts.getOrNull(selectedRouteIndex) ?: opts.first()
+            if (sel.geometry.isNotEmpty()) {
+                val line = Polyline().apply {
+                    outlinePaint.color = android.graphics.Color.parseColor("#59D9FF")
+                    outlinePaint.strokeWidth = 11f
+                    setPoints(sel.geometry.map { GeoPoint(it.first, it.second) })
+                }
+                map.overlays.add(line)
+            }
         } else if (myPoint != null && destination != null) {
             val line = Polyline().apply {
                 outlinePaint.color = android.graphics.Color.parseColor("#7CFFB2")
@@ -540,7 +595,7 @@ fun OsmdroidMap(nav: NavState, destination: Destination?, route: RouteResult?, f
 }
 
 @Composable
-fun SettingsDialog(host: String, onHostChange: (String) -> Unit, onDismiss: () -> Unit) {
+fun SettingsDialog(host: String, onHostChange: (String) -> Unit, bonded: List<String>, onRefreshBonded: () -> Unit, onDismiss: () -> Unit) {
     var value by rememberSaveable { mutableStateOf(host) }
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = Accent, unfocusedBorderColor = Color(0xFF3D6660),
@@ -550,11 +605,18 @@ fun SettingsDialog(host: String, onHostChange: (String) -> Unit, onDismiss: () -
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { onHostChange(value); onDismiss() },
         containerColor = Panel,
-        title = { Text("Display settings", color = Color.White) },
+        title = { Text("Display settings (Bluetooth)", color = Color.White) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(value = value, onValueChange = { value = it }, label = { Text("ESP8266 host/IP") }, singleLine = true, colors = fieldColors)
-                Text("Default: 192.168.4.1:81 (ESP8266 AP). App sends nav JSON over ws://HOST/ws every second.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(value = value, onValueChange = { value = it }, label = { Text("HC-05 name / MAC") }, singleLine = true, colors = fieldColors)
+                Text("Pair HC-05 in Android Bluetooth settings first, then enter its name (default HC-05) or MAC. App sends nav JSON over Bluetooth SPP.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                if (bonded.isNotEmpty()) {
+                    Text("Paired devices:", color = Muted, style = MaterialTheme.typography.labelSmall)
+                    bonded.take(5).forEach { n ->
+                        TextButton(onClick = { value = n }) { Text(n, color = Accent2) }
+                    }
+                }
+                TextButton(onClick = onRefreshBonded) { Text("Refresh paired devices", color = Accent) }
             }
         },
         confirmButton = { TextButton(onClick = { onHostChange(value); onDismiss() }) { Text("Done", color = Accent) } }
@@ -604,7 +666,8 @@ fun OfflineMapsSheet(
                                 Column(Modifier.weight(1f)) {
                                     Text(p.name, color = Color.White, fontWeight = FontWeight.Bold)
                                     Text(p.description, color = Muted, style = MaterialTheme.typography.bodySmall)
-                                    Text("${p.country} • ~${p.sizeMB} MB", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                    Text("${p.country} • ~${p.sizeMB} MB (map+places+route)", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                Text("Needs published pack files (GitHub release assets).", color = Warn, style = MaterialTheme.typography.labelSmall)
                                 }
                                 if (activePackId == p.id) Text("ACTIVE", color = Accent, style = MaterialTheme.typography.labelSmall)
                             }
