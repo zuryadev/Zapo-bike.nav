@@ -52,6 +52,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
@@ -144,7 +145,8 @@ fun NavRoot() {
     var follow by rememberSaveable { mutableStateOf(true) }
     var recents by remember { mutableStateOf(store.load()) }
     var selectedDest by remember { mutableStateOf<Destination?>(null) }
-    var displayMode by rememberSaveable { mutableStateOf("dir") } // dir | map
+    var displayMode by rememberSaveable { mutableStateOf("map") } // dir | map (default)
+    var offlineMap by rememberSaveable { mutableStateOf(false) }
 
     val nav by NavForegroundService.navState.collectAsState()
     val link by NavForegroundService.linkStatus.collectAsState()
@@ -257,6 +259,7 @@ fun NavRoot() {
                         destination = selectedDest,
                         route = route,
                         follow = follow,
+                        offline = offlineMap,
                         onMapTap = { lat, lon -> applyDestination(Destination("Pinned place", lat, lon)) }
                     )
                     Column(modifier = Modifier.align(Alignment.TopEnd).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -266,6 +269,14 @@ fun NavRoot() {
                     if (routing) {
                         Card(modifier = Modifier.align(Alignment.TopStart).padding(10.dp), colors = CardDefaults.cardColors(containerColor = Panel)) {
                             Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Accent, strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("Getting route...", color = Color.White, style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                    // offline toggle
+                    Card(modifier = Modifier.align(Alignment.BottomStart).padding(10.dp), colors = CardDefaults.cardColors(containerColor = Panel.copy(alpha=0.92f))) {
+                        Row(Modifier.padding(horizontal=10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Offline map", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                            Spacer(Modifier.width(6.dp))
+                            Switch(checked = offlineMap, onCheckedChange = { offlineMap = it }, modifier = Modifier.height(24.dp))
                         }
                     }
                 }
@@ -362,7 +373,7 @@ fun MiniFab(icon: @Composable () -> Unit, onClick: () -> Unit) {
 }
 
 @Composable
-fun OsmdroidMap(nav: NavState, destination: Destination?, route: RouteResult?, follow: Boolean, onMapTap: (Double, Double) -> Unit) {
+fun OsmdroidMap(nav: NavState, destination: Destination?, route: RouteResult?, follow: Boolean, offline: Boolean, onMapTap: (Double, Double) -> Unit) {
     val context = LocalContext.current
     val mapView = remember {
         MapView(context).apply {
@@ -379,6 +390,7 @@ fun OsmdroidMap(nav: NavState, destination: Destination?, route: RouteResult?, f
     }
 
     AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize(), update = { map ->
+        map.setUseDataConnection(!offline)
         // tap handler
         map.overlays.removeAll { it is org.osmdroid.views.overlay.MapEventsOverlay }
         val receiver = object : org.osmdroid.events.MapEventsReceiver {

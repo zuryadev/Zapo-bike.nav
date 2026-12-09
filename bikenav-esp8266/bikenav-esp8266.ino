@@ -50,7 +50,7 @@ NavData nav;
 bool dirty = true;
 unsigned long lastDrawMs = 0;
 bool splashMode = true;
-uint8_t viewMode = 0; // 0 = direction, 1 = map
+uint8_t viewMode = 1; // 0 = direction, 1 = map (default)
 bool lastBtn = HIGH;
 unsigned long lastBtnMs = 0;
 
@@ -198,170 +198,190 @@ void drawArrowIcon(int cx, int cy, const String &turn, uint16_t color) {
   else { drawUp(0,2); }
 }
 
-void drawLayout() {
-  tft.fillScreen(COL_BG);
-  tft.fillRect(0, 0, 128, 16, COL_PANEL);
-  tft.fillRect(0, 112, 128, 16, COL_PANEL);
-  tft.drawFastHLine(0, 16, 128, 0x2104);
-  tft.drawFastVLine(78, 16, 96, 0x2104);
-  tft.setTextSize(1);
-  tft.setTextColor(COL_MUTED, COL_BG);
-  tft.setCursor(82, 22); tft.print("NEXT");
-  tft.setCursor(82, 58); tft.print("LEFT");
-  tft.setCursor(82, 90); tft.print("SPD");
-  layoutDrawn = true;
+void resetRenderState() {
+  layoutDrawn = false;
   lastSpd = -999; lastDist = -999; lastDistNext = -999;
   lastClient = -1; lastFix = -1; lastHasDest = -1; lastStale = -1;
   lastView = -1; lastTurn = ""; lastInstr = ""; lastBottom = "";
 }
 
-void drawMapView() {
-  // heading-up mini route view
-  tft.fillRect(0, 17, 78, 69, COL_BG);
-  // frame
-  tft.drawRect(2, 20, 74, 64, 0x2104);
-  // simple "road" grid for map feel
-  for (int y = 28; y < 82; y += 12) tft.drawFastHLine(4, y, 70, 0x1082);
-  tft.drawFastVLine(39, 22, 60, 0x1082);
+void drawDirectionLayout() {
+  tft.fillScreen(COL_BG);
+  tft.fillRect(0, 0, 128, 18, COL_PANEL);
+  tft.fillRect(0, 138, 128, 22, COL_PANEL);
+  tft.drawFastHLine(0, 18, 128, 0x2104);
+  tft.drawFastHLine(0, 138, 128, 0x2104);
+  layoutDrawn = true;
+  resetRenderState();
+  layoutDrawn = true;
+}
+
+void drawMapLayout() {
+  tft.fillScreen(COL_BG);
+  tft.fillRect(0, 0, 128, 18, COL_PANEL);
+  tft.fillRect(0, 138, 128, 22, COL_PANEL);
+  tft.drawFastHLine(0, 18, 128, 0x2104);
+  tft.drawFastHLine(0, 138, 128, 0x2104);
+  layoutDrawn = true;
+  resetRenderState();
+  layoutDrawn = true;
+}
+
+void drawMapCanvas() {
+  // heading-up mini route view in main area
+  tft.fillRect(0, 19, 128, 118, COL_BG);
+  tft.drawRoundRect(4, 24, 120, 94, 6, 0x2104);
+  // subtle grid
+  for (int y = 34; y < 114; y += 14) tft.drawFastHLine(8, y, 112, 0x1082);
+  for (int x = 16; x < 120; x += 20) tft.drawFastVLine(x, 28, 86, 0x1082);
+  // N marker (heading-up)
+  tft.setTextSize(1); tft.setTextColor(COL_MUTED, COL_BG); tft.setCursor(8, 28); tft.print("N");
 
   // route polyline
   if (mapCount >= 2) {
     for (uint8_t i = 0; i < mapCount - 1; i++) {
-      int x1 = 39 + mapX[i];
-      int y1 = 70 - mapY[i];
-      int x2 = 39 + mapX[i+1];
-      int y2 = 70 - mapY[i+1];
-      x1 = constrain(x1, 4, 74); x2 = constrain(x2, 4, 74);
-      y1 = constrain(y1, 22, 82); y2 = constrain(y2, 22, 82);
+      int x1 = 64 + (int)mapX[i] * 2;
+      int y1 = 100 - (int)mapY[i] * 2;
+      int x2 = 64 + (int)mapX[i+1] * 2;
+      int y2 = 100 - (int)mapY[i+1] * 2;
+      x1 = constrain(x1, 8, 120); x2 = constrain(x2, 8, 120);
+      y1 = constrain(y1, 28, 114); y2 = constrain(y2, 28, 114);
       tft.drawLine(x1, y1, x2, y2, COL_ACCENT2);
+      tft.drawLine(x1, y1+1, x2, y2+1, COL_ACCENT2);
     }
-    // destination point (last)
-    int dx = constrain(39 + mapX[mapCount-1], 4, 74);
-    int dy = constrain(70 - mapY[mapCount-1], 22, 82);
-    tft.fillCircle(dx, dy, 3, COL_WARN);
+    int dx = constrain(64 + (int)mapX[mapCount-1] * 2, 8, 120);
+    int dy = constrain(100 - (int)mapY[mapCount-1] * 2, 28, 114);
+    tft.fillCircle(dx, dy, 4, COL_WARN);
+    tft.drawCircle(dx, dy, 5, COL_WHITE);
   } else if (nav.hasDest) {
-    // no route points: draw heading arrow to destination
     float a = (nav.arrowDeg - 90.0f) * (float)M_PI / 180.0f;
-    int x2 = 39 + (int)(cos(a) * 22);
-    int y2 = 60 + (int)(sin(a) * 22);
-    tft.drawLine(39, 60, x2, y2, COL_ACCENT2);
-    tft.fillCircle(x2, y2, 3, COL_WARN);
+    int x2 = 64 + (int)(cos(a) * 34);
+    int y2 = 82 + (int)(sin(a) * 34);
+    tft.drawLine(64, 82, x2, y2, COL_ACCENT2);
+    tft.drawLine(64, 83, x2, y2+1, COL_ACCENT2);
+    tft.fillCircle(x2, y2, 4, COL_WARN);
+  } else {
+    tft.setTextColor(COL_MUTED, COL_BG); tft.setTextSize(1);
+    tft.setCursor(28, 66); tft.print("No route");
   }
 
-  // current position marker (always center-bottom, heading up)
-  tft.fillTriangle(39, 52, 34, 64, 44, 64, COL_ACCENT);
-  tft.fillCircle(39, 60, 2, COL_BG);
+  // current position marker (bottom-center, heading up)
+  tft.fillTriangle(64, 90, 56, 108, 72, 108, COL_ACCENT);
+  tft.fillCircle(64, 102, 2, COL_BG);
+}
 
-  // heading label
+void drawDirectionView(bool force) {
+  const bool stale = nav.everRx && (millis() - nav.lastRxMs > STALE_MS);
+  const String turn = nav.turn.length() ? nav.turn : "head";
+  const String instr = shortInstr(nav.instr);
+  bool showArrow = nav.hasDest && nav.fix && !stale;
+  String turnShow = showArrow ? turn : "head";
+  uint16_t color = showArrow ? COL_ACCENT : COL_MUTED;
+
+  tft.fillRect(0, 0, 128, 18, COL_PANEL);
   tft.setTextSize(1);
-  tft.setTextColor(COL_MUTED, COL_BG);
-  tft.fillRect(4, 21, 12, 9, COL_BG);
-  tft.setCursor(4, 22); tft.print("N");
+  tft.setTextColor(COL_ACCENT, COL_PANEL); tft.setCursor(3, 5); tft.print("ZAPO");
+  tft.setTextColor(COL_WHITE, COL_PANEL); tft.setCursor(30, 5); tft.print("NAV");
+  uint16_t dot = stale ? COL_DANGER : (nav.clientCount > 0 ? COL_ACCENT : COL_WARN);
+  tft.fillCircle(98, 9, 3, dot);
+  tft.setTextColor(dot, COL_PANEL); tft.setCursor(104, 5);
+  tft.print(stale ? "OLD" : (nav.clientCount > 0 ? "LIVE" : "WAIT"));
+
+  String d = nav.hasDest ? formatDist(nav.distNextM) : "---";
+  if (force || lastDistNext != nav.distNextM || lastHasDest != (int)nav.hasDest) {
+    fillRectText(0, 20, 128, 26, d, 3, nav.hasDest ? COL_ACCENT2 : COL_MUTED, COL_BG, true);
+  }
+
+  if (force || lastTurn != turnShow || lastHasDest != (int)nav.hasDest) {
+    tft.fillRect(10, 48, 108, 66, COL_BG);
+    int cx = 64, cy = 82;
+    auto up=[&](int ox,int oy,int s){ tft.fillRect(cx+ox-s, cy+oy-6, s*2, 30, color); tft.fillTriangle(cx+ox-s*3, cy+oy-2, cx+ox+s*3, cy+oy-2, cx+ox, cy+oy-30, color); };
+    auto right=[&](){ tft.fillRect(cx-18, cy-5, 28, 10, color); tft.fillTriangle(cx+8, cy-24, cx+8, cy+24, cx+38, cy, color); };
+    auto left=[&](){ tft.fillRect(cx-10, cy-5, 28, 10, color); tft.fillTriangle(cx-8, cy-24, cx-8, cy+24, cx-38, cy, color); };
+    if (turnShow=="right"||turnShow=="sharp_right") right();
+    else if (turnShow=="left"||turnShow=="sharp_left") left();
+    else if (turnShow=="slight_right"){ up(0,8,5); tft.fillTriangle(cx+10,cy-28,cx+38,cy-20,cx+30,cy+2,color); }
+    else if (turnShow=="slight_left"){ up(0,8,5); tft.fillTriangle(cx-10,cy-28,cx-38,cy-20,cx-30,cy+2,color); }
+    else if (turnShow=="uturn"){ tft.fillRect(cx+8,cy-16,8,30,color); tft.fillRect(cx-18,cy-16,34,8,color); tft.fillRect(cx-18,cy-16,8,20,color); tft.fillTriangle(cx-30,cy+4,cx+2,cy+4,cx-14,cy+30,color); }
+    else if (turnShow=="arrive"){ tft.drawCircle(cx,cy,26,color); tft.drawCircle(cx,cy,25,color); tft.fillCircle(cx,cy,10,color); }
+    else { up(0,8,6); }
+    lastTurn = turnShow;
+  }
+
+  if (force || lastInstr != instr) {
+    tft.fillRect(0, 116, 128, 22, COL_BG);
+    tft.setTextSize(1); tft.setTextColor(COL_WHITE, COL_BG);
+    String line1 = instr, line2 = "";
+    if (line1.length() > 21) { int cut=line1.lastIndexOf(' ',21); if(cut<8) cut=21; line2=line1.substring(cut); line2.trim(); line1=line1.substring(0,cut); }
+    tft.setCursor(2,118); tft.print(line1);
+    if(line2.length()){ tft.setCursor(2,128); tft.print(line2.substring(0,min(21,(int)line2.length()))); }
+    lastInstr = instr;
+  }
+
+  String bottom = String(nav.hasDest ? formatDist(nav.distM) : "---") + "  " + String(nav.spdKmh) + "km/h";
+  if (force || lastBottom != bottom || lastFix != (int)nav.fix) {
+    tft.fillRect(0, 138, 128, 22, COL_PANEL);
+    tft.setTextSize(1); tft.setTextColor(nav.fix ? COL_ACCENT2 : COL_WARN, COL_PANEL);
+    tft.setCursor(3,145); tft.print(bottom);
+    tft.setTextColor(COL_MUTED, COL_PANEL); tft.setCursor(104,145); tft.print(nav.fix?"GPS":"...");
+    lastBottom = bottom;
+  }
+  lastDistNext = nav.distNextM; lastHasDest = nav.hasDest?1:0; lastFix = nav.fix?1:0;
 }
 
-void drawDirectionView() {
-  bool showArrow = nav.hasDest && nav.fix && !((!nav.everRx) || (millis() - nav.lastRxMs > STALE_MS));
-  String turnShow = showArrow ? nav.turn : "head";
-  drawArrowIcon(39, 52, turnShow, showArrow ? COL_ACCENT : COL_MUTED);
-}
+void drawMapViewScreen(bool force) {
+  const bool stale = nav.everRx && (millis() - nav.lastRxMs > STALE_MS);
+  const String instr = shortInstr(nav.instr);
+  tft.fillRect(0, 0, 128, 18, COL_PANEL);
+  tft.setTextSize(1);
+  tft.setTextColor(COL_ACCENT, COL_PANEL); tft.setCursor(3, 5); tft.print("ZAPO");
+  tft.setTextColor(COL_WHITE, COL_PANEL); tft.setCursor(30, 5); tft.print("MAP");
+  uint16_t dot = stale ? COL_DANGER : (nav.clientCount > 0 ? COL_ACCENT : COL_WARN);
+  tft.fillCircle(98, 9, 3, dot);
+  tft.setTextColor(dot, COL_PANEL); tft.setCursor(104, 5);
+  tft.print(stale ? "OLD" : (nav.clientCount > 0 ? "LIVE" : "WAIT"));
 
-void drawTopBar(bool stale) {
-  String left = "NO PHONE";
-  uint16_t lc = COL_DANGER;
-  if (nav.clientCount <= 0) { left = "NO PHONE"; lc = COL_DANGER; }
-  else if (!nav.everRx) { left = "PHONE"; lc = COL_WARN; }
-  else if (stale) { left = "STALE"; lc = COL_WARN; }
-  else { left = "LIVE"; lc = COL_ACCENT; }
-  fillRectText(0, 0, 50, 16, left, 1, lc, COL_PANEL, false);
+  if (force || lastDistNext != nav.distNextM || lastTurn != nav.turn || lastHasDest != (int)nav.hasDest || millis() - lastMapDrawMs > 1500) {
+    drawMapCanvas();
+    lastMapDrawMs = millis();
+  }
+  tft.fillRect(6, 26, 116, 18, COL_PANEL);
+  tft.drawRect(6, 26, 116, 18, 0x2104);
+  tft.setTextSize(1); tft.setTextColor(COL_ACCENT2, COL_PANEL);
+  tft.setCursor(10, 31); tft.print(nav.hasDest ? formatDist(nav.distNextM) : "---");
+  tft.setTextColor(COL_WHITE, COL_PANEL);
+  String ss = instr; if (ss.length() > 13) ss = ss.substring(0,12) + ".";
+  tft.setCursor(48, 31); tft.print(ss);
 
-  fillRectText(50, 0, 36, 16, nav.fix ? "GPS" : "NOFIX", 1, nav.fix ? COL_ACCENT : COL_WARN, COL_PANEL, false);
-
-  // mode indicator
-  fillRectText(86, 0, 42, 16, viewMode == 0 ? "DIR" : "MAP", 1, COL_ACCENT2, COL_PANEL, true);
+  String bottom = String(nav.hasDest ? formatDist(nav.distM) : "---") + " left " + String(nav.spdKmh) + "km/h";
+  if (force || lastBottom != bottom || lastFix != (int)nav.fix) {
+    tft.fillRect(0, 138, 128, 22, COL_PANEL);
+    tft.setTextSize(1); tft.setTextColor(nav.fix ? COL_ACCENT2 : COL_WARN, COL_PANEL);
+    tft.setCursor(3,145); tft.print(bottom);
+    tft.setTextColor(COL_MUTED, COL_PANEL); tft.setCursor(104,145); tft.print(nav.fix?"GPS":"...");
+    lastBottom = bottom;
+  }
+  lastDistNext = nav.distNextM; lastTurn = nav.turn; lastInstr = instr; lastHasDest = nav.hasDest?1:0; lastFix = nav.fix?1:0;
 }
 
 void drawUI(bool force) {
   unsigned long now = millis();
   bool stale = !nav.everRx || (now - nav.lastRxMs > STALE_MS);
-
+  (void)stale;
   if (splashMode) {
-    // show splash until a phone has connected at least once
-    if (nav.clientCount > 0 || nav.everRx) {
-      splashMode = false;
-      drawLayout();
-      force = true;
-    } else {
-      return; // splash already drawn
-    }
+    if (nav.clientCount > 0 || nav.everRx) { splashMode = false; layoutDrawn = false; force = true; }
+    else return;
   }
-
-  if (force || !layoutDrawn || viewMode != lastView) {
-    drawLayout();
-    force = true;
+  bool layoutForce = force || !layoutDrawn || (int)viewMode != lastView;
+  if (layoutForce) {
+    if (viewMode == 1) drawMapLayout(); else drawDirectionLayout();
+    lastView = (int)viewMode;
+    layoutForce = true;
   }
-
-  drawTopBar(stale);
-
-  // main view
-  if (viewMode == 1) {
-    if (force || (now - lastMapDrawMs > 1500) || nav.arrowDeg/5 != lastSpd /*reuse trigger*/ || lastView != viewMode) {
-      drawMapView();
-      lastMapDrawMs = now;
-    }
-  } else {
-    bool showArrow = nav.hasDest && nav.fix && !stale;
-    String turnShow = showArrow ? nav.turn : "head";
-    if (force || turnShow != lastTurn || showArrow != (lastHasDest == 1 && lastFix == 1 && lastStale == 0)) {
-      drawArrowIcon(39, 52, turnShow, showArrow ? COL_ACCENT : COL_MUTED);
-      lastTurn = turnShow;
-    }
-  }
-
-  // right panel values
-  if (force || nav.distNextM != lastDistNext || nav.hasDest != lastHasDest) {
-    String nd = nav.hasDest ? formatDist(nav.distNextM > 0 ? nav.distNextM : nav.distM) : "--";
-    fillRectText(80, 32, 46, 20, nd, 1, nav.hasDest ? COL_WHITE : COL_MUTED, COL_BG, false);
-  }
-  if (force || nav.distM != lastDist || nav.hasDest != lastHasDest) {
-    String td = nav.hasDest ? formatDist(nav.distM) : "--";
-    fillRectText(80, 68, 46, 18, td, 1, COL_ACCENT2, COL_BG, false);
-  }
-  if (force || nav.spdKmh != lastSpd) {
-    char s2[10]; snprintf(s2, sizeof(s2), "%d", nav.spdKmh);
-    fillRectText(80, 100, 46, 10, String(s2) + "kmh", 1, COL_ACCENT, COL_BG, false);
-  }
-
-  // instruction
-  String instr = nav.hasDest ? shortInstr(nav.instr.length() ? nav.instr : "Follow route") : "Select destination";
-  if (force || instr != lastInstr || nav.hasDest != lastHasDest) {
-    tft.fillRect(0, 86, 78, 26, COL_BG);
-    tft.setTextSize(1);
-    tft.setTextColor(nav.hasDest ? COL_WHITE : COL_MUTED, COL_BG);
-    String l1 = instr.substring(0, min(13, (int)instr.length()));
-    String l2 = instr.length() > 13 ? instr.substring(13, min(26, (int)instr.length())) : "";
-    tft.setCursor(2, 88); tft.print(l1);
-    tft.setCursor(2, 98); tft.print(l2);
-    lastInstr = instr;
-  }
-
-  // bottom
-  String bottom;
-  uint16_t bc = COL_MUTED;
-  if (nav.clientCount <= 0) { bottom = "Waiting for app..."; bc = COL_ACCENT2; }
-  else if (!nav.fix) { bottom = "Waiting for GPS..."; bc = COL_WARN; }
-  else if (!nav.hasDest) { bottom = "Pick destination"; bc = COL_MUTED; }
-  else if (stale) { bottom = "Signal lost"; bc = COL_DANGER; }
-  else { bottom = nav.road.length() ? nav.road.substring(0, min(20, (int)nav.road.length())) : "Following route"; bc = COL_ACCENT; }
-  if (force || bottom != lastBottom) {
-    fillRectText(0, 112, 128, 16, bottom, 1, bc, COL_PANEL, false);
-    lastBottom = bottom;
-  }
-
-  lastSpd = nav.spdKmh; lastDist = nav.distM; lastDistNext = nav.distNextM;
-  lastClient = nav.clientCount; lastFix = nav.fix ? 1 : 0; lastHasDest = nav.hasDest ? 1 : 0; lastStale = stale ? 1 : 0;
-  lastView = viewMode;
+  if (viewMode == 1) drawMapViewScreen(layoutForce);
+  else drawDirectionView(layoutForce);
+  layoutDrawn = true;
 }
-
 
 void handleMessage(uint8_t *payload, size_t len) {
   StaticJsonDocument<768> doc;

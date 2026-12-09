@@ -74,41 +74,51 @@ class GuidanceEngine {
             )
         }
 
-        // advance step if close to current step target and next exists
+        // Advance maneuver when we've effectively reached/passed it.
         while (stepIndex < r.steps.size - 1) {
-            val s = r.steps[stepIndex]
-            val d = NavMath.distanceMeters(lat, lon, s.lat, s.lon)
-            if (d < 25f) stepIndex++ else break
+            val cur = r.steps[stepIndex]
+            val next = r.steps[min(stepIndex + 1, r.steps.lastIndex)]
+            val dCur = NavMath.distanceMeters(lat, lon, cur.lat, cur.lon)
+            val dNext = NavMath.distanceMeters(lat, lon, next.lat, next.lon)
+            // if we are very close to current maneuver or clearly closer to next, advance
+            val passed = dCur < 28f || (dNext + 12f < dCur && dCur < 80f)
+            if (passed) stepIndex++ else break
         }
 
-        val step = r.steps[min(stepIndex, r.steps.lastIndex)]
-        val nextIdx = min(stepIndex + 1, r.steps.lastIndex)
-        val nextStep = r.steps[nextIdx]
+        // choose the upcoming maneuver to show (next step with a real turn), else destination
+        var targetIdx = min(stepIndex + 1, r.steps.lastIndex)
+        val upcomingIdx = (stepIndex + 1..r.steps.lastIndex).firstOrNull { r.steps[it].turn != "head" && r.steps[it].turn != "straight" } ?: targetIdx
+        // if the next real turn is far, still show next step; when close, show that turn
+        val distToUpcoming = NavMath.distanceMeters(lat, lon, r.steps[upcomingIdx].lat, r.steps[upcomingIdx].lon)
+        val nextStep = if (distToUpcoming < 180f || upcomingIdx == targetIdx) r.steps[upcomingIdx] else r.steps[targetIdx]
+
         val distToNext = NavMath.distanceMeters(lat, lon, nextStep.lat, nextStep.lon)
         val bearingToNext = NavMath.bearingDeg(lat, lon, nextStep.lat, nextStep.lon)
         val arrow = if (hasFix) NavMath.arrowToDestination(headingDeg, bearingToNext) else bearingToNext
         val arriving = totalDist < 30f
+        val nearTurn = distToNext < 60f
         val instr = when {
             arriving -> "Arrive at ${dest.name}"
-            stepIndex == 0 && step.turn == "head" -> "Head ${NavMath.cardinal(bearingToNext)}${if (nextStep.road.isNotBlank()) " on ${nextStep.road}" else ""}"
-            nextStep.instruction.isNotBlank() -> nextStep.instruction
-            else -> step.instruction
+            nearTurn && nextStep.instruction.isNotBlank() -> nextStep.instruction
+            nextStep.instruction.isNotBlank() -> "In ${NavMath.formatDistance(distToNext)} ${nextStep.instruction.replaceFirstChar { c -> c.lowercase() }}"
+            else -> "Continue to ${dest.name}"
         }
         val turn = when {
             arriving -> "arrive"
-            stepIndex == 0 && step.turn == "head" -> "head"
-            else -> nextStep.turn.ifBlank { step.turn }
+            nearTurn -> nextStep.turn.ifBlank { "straight" }
+            distToNext < 250f -> nextStep.turn.ifBlank { "straight" } // show upcoming turn type early
+            stepIndex == 0 -> "head"
+            else -> "straight"
         }
-        val shownDistNext = if (arriving) totalDist else distToNext
 
         return Guidance(
             distanceM = totalDist,
-            distNextM = shownDistNext,
-            arrowDeg = arrow,
+            distNextM = if (arriving) totalDist else distToNext,
+            arrowDeg = if (arriving) directBearing else arrow,
             bearingDeg = bearingToNext,
             turn = turn,
             instruction = instr,
-            road = nextStep.road.ifBlank { step.road },
+            road = nextStep.road,
             hasRoute = true
         )
     }
