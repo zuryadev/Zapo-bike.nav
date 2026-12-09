@@ -24,11 +24,29 @@ class RoutingService(private val context: Context? = null) {
         .build()
     private val gson = Gson()
     private val prefs by lazy { context?.getSharedPreferences("bikenav_routes", Context.MODE_PRIVATE) }
+    private val offlineEngine = OfflineRoutingEngine()
+    @Volatile var offlineOnly: Boolean = false
+    @Volatile var offlineGraphDir: java.io.File? = null
+
+    fun loadOfflineGraph(dir: java.io.File?) {
+        offlineGraphDir = dir
+        if (dir != null) offlineEngine.load(dir)
+    }
 
     suspend fun getRoute(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double): RouteResult? = withContext(Dispatchers.IO) {
         val cached = loadCached(fromLat, fromLon, toLat, toLon)
-        // try online OSRM first
-        val online = try {
+        // 1) Offline GraphHopper (if pack graph present)
+        val gDir = offlineGraphDir
+        val offlineRoutes = if (gDir != null) {
+            try { if (!offlineEngine.isReady()) offlineEngine.load(gDir); offlineEngine.getRoutes(fromLat, fromLon, toLat, toLon) } catch (_: Exception) { emptyList() }
+        } else emptyList()
+        if (offlineRoutes.isNotEmpty()) {
+            saveCached(fromLat, fromLon, toLat, toLon, offlineRoutes.first())
+            return@withContext offlineRoutes.first()
+        }
+
+        // 2) Online OSRM if allowed
+        val online = if (offlineOnly) null else try {
             val url = "https://router.project-osrm.org/route/v1/driving/$fromLon,$fromLat;$toLon,$toLat?overview=full&geometries=geojson&steps=true"
             val req = Request.Builder()
                 .url(url)
@@ -46,6 +64,17 @@ class RoutingService(private val context: Context? = null) {
         val result = online ?: cached ?: buildOfflineRoute(fromLat, fromLon, toLat, toLon)
         if (online != null) saveCached(fromLat, fromLon, toLat, toLon, online)
         result
+    }
+
+    suspend fun getRouteOptions(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double): List<RouteResult> = withContext(Dispatchers.IO) {
+        val gDir = offlineGraphDir
+        val offlineRoutes = if (gDir != null) {
+            try { if (!offlineEngine.isReady()) offlineEngine.load(gDir); offlineEngine.getRoutes(fromLat, fromLon, toLat, toLon) } catch (_: Exception) { emptyList() }
+        } else emptyList()
+        if (offlineRoutes.isNotEmpty()) return@withContext offlineRoutes
+
+        val primary = getRoute(fromLat, fromLon, toLat, toLon)
+        if (primary != null) listOf(primary) else emptyList()
     }
 
     private fun cacheKey(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double): String {

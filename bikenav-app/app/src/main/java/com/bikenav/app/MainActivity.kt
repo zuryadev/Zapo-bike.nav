@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -45,6 +47,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -85,6 +88,9 @@ import com.bikenav.app.data.DestinationStore
 import com.bikenav.app.data.LinkStatus
 import com.bikenav.app.data.NavMath
 import com.bikenav.app.data.NavState
+import com.bikenav.app.data.OfflinePack
+import com.bikenav.app.data.OfflinePackManager
+import com.bikenav.app.data.PackState
 import com.bikenav.app.data.PlaceResult
 import com.bikenav.app.data.PlaceSearch
 import com.bikenav.app.data.RouteResult
@@ -97,7 +103,6 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
-import org.osmdroid.tileprovider.cachemanager.CacheManager
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -135,6 +140,13 @@ fun NavRoot() {
     val store = remember { DestinationStore(context) }
     val searcher = remember { PlaceSearch(context) }
     val router = remember { RoutingService(context) }
+    val packManager = remember { OfflinePackManager(context) }
+    val packManifest by packManager.manifest.collectAsState()
+    val packStatuses by packManager.statuses.collectAsState()
+    var showOfflineMaps by remember { mutableStateOf(false) }
+    var activePackId by rememberSaveable { mutableStateOf(packManager.getActivePackId()) }
+    var routeOptions by remember { mutableStateOf<List<RouteResult>>(emptyList()) }
+    var selectedRouteIndex by rememberSaveable { mutableStateOf(0) }
 
     var host by rememberSaveable { mutableStateOf(store.getHost()) }
     var showSettings by remember { mutableStateOf(false) }
@@ -166,6 +178,23 @@ fun NavRoot() {
     val localNav by tracker.state.collectAsState()
     val mapNav = if (running) nav else localNav
 
+    LaunchedEffect(Unit) {
+        packManager.loadManifest(false)
+        val id = packManager.getActivePackId()
+        activePackId = id
+        searcher.offlineDbFile = packManager.activePlacesDb()
+        searcher.offlineOnly = store.getOffline()
+        router.offlineOnly = store.getOffline()
+        router.loadOfflineGraph(packManager.activeGraphDir())
+    }
+    LaunchedEffect(offlineMap, activePackId) {
+        store.setOffline(offlineMap)
+        searcher.offlineOnly = offlineMap
+        router.offlineOnly = offlineMap
+        searcher.offlineDbFile = packManager.activePlacesDb()
+        router.loadOfflineGraph(packManager.activeGraphDir())
+    }
+
     DisposableEffect(lifecycle) {
         val obs = LifecycleEventObserver { _, e ->
             if (e == Lifecycle.Event.ON_RESUME && hasLocationPermission(context)) tracker.start()
@@ -173,6 +202,19 @@ fun NavRoot() {
         }
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs); if (!running) tracker.stop() }
+    }
+
+    fun selectRoute(index: Int, opts: List<RouteResult> = routeOptions) {
+        if (opts.isEmpty()) return
+        val idx = index.coerceIn(0, opts.lastIndex)
+        selectedRouteIndex = idx
+        val r = opts[idx]
+        route = r
+        NavForegroundService.setRoute(r)
+        tracker.setRoute(r)
+        val fromLat = mapNav.lat; val fromLon = mapNav.lon
+        val pts = tracker.guidance.mapPoints(fromLat, fromLon, mapNav.headingDeg, selectedDest)
+        NavForegroundService.sendMapPoints(pts)
     }
 
     fun applyDestination(dest: Destination) {
@@ -185,15 +227,19 @@ fun NavRoot() {
         tracker.setDestination(dest)
         NavForegroundService.setDestination(context, dest)
         route = null
+        routeOptions = emptyList()
+        selectedRouteIndex = 0
         routing = true
         scope.launch {
             val fromLat = mapNav.lat; val fromLon = mapNav.lon
-            val r = router.getRoute(if (fromLat!=0.0||fromLon!=0.0) fromLat else dest.lat, if (fromLat!=0.0||fromLon!=0.0) fromLon else dest.lon, dest.lat, dest.lon)
-            route = r
-            NavForegroundService.setRoute(r)
-            tracker.setRoute(r)
-            val pts = tracker.guidance.mapPoints(fromLat, fromLon, mapNav.headingDeg, dest)
-            NavForegroundService.sendMapPoints(pts)
+            val fromA = if (fromLat!=0.0||fromLon!=0.0) fromLat else dest.lat
+            val fromB = if (fromLat!=0.0||fromLon!=0.0) fromLon else dest.lon
+            val opts = router.getRouteOptions(fromA, fromB, dest.lat, dest.lon)
+            routeOptions = opts
+            if (opts.isNotEmpty()) selectRoute(0, opts) else {
+                val r = router.getRoute(fromA, fromB, dest.lat, dest.lon)
+                if (r != null) { routeOptions = listOf(r); selectRoute(0, listOf(r)) }
+            }
             routing = false
         }
     }
@@ -206,12 +252,28 @@ fun NavRoot() {
         NavForegroundService.setRoute(null)
     }
 
+    if (showOfflineMaps) {
+        OfflineMapsSheet(
+            manifest = packManifest,
+            statuses = packStatuses,
+            activePackId = activePackId,
+            onDismiss = { showOfflineMaps = false },
+            onRefresh = { scope.launch { packManager.loadManifest(true) } },
+            onDownload = { p -> scope.launch { runCatching { packManager.downloadPack(p) }; activePackId = packManager.getActivePackId(); searcher.offlineDbFile = packManager.activePlacesDb(); router.loadOfflineGraph(packManager.activeGraphDir()) } },
+            onDelete = { id -> packManager.deletePack(id); activePackId = packManager.getActivePackId(); searcher.offlineDbFile = packManager.activePlacesDb(); router.loadOfflineGraph(packManager.activeGraphDir()) },
+            onSelect = { id -> packManager.setActivePackId(id); activePackId = id; searcher.offlineDbFile = packManager.activePlacesDb(); router.loadOfflineGraph(packManager.activeGraphDir()) }
+        )
+    }
+
     Scaffold(
         containerColor = Bg,
         topBar = {
             TopAppBar(
-                title = { Column { Text("BikeNav", fontWeight = FontWeight.Bold); Text("Map navigation to display", style = MaterialTheme.typography.labelSmall, color = Muted) } },
-                actions = { IconButton(onClick = { showSettings = true }) { Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = Muted) } },
+                title = { Column { Text("BikeNav", fontWeight = FontWeight.Bold); Text(if (activePackId!=null) "Offline pack: $activePackId" else "Download an offline map", style = MaterialTheme.typography.labelSmall, color = Muted) } },
+                actions = {
+                    TextButton(onClick = { showOfflineMaps = true }) { Text("Maps", color = Accent2) }
+                    IconButton(onClick = { showSettings = true }) { Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = Muted) }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, titleContentColor = Color.White)
             )
         }
@@ -261,6 +323,7 @@ fun NavRoot() {
                         route = route,
                         follow = follow,
                         offline = offlineMap,
+                        mbtilesPath = packManager.activeMbtiles()?.absolutePath,
                         onMapTap = { lat, lon -> applyDestination(Destination("Pinned place", lat, lon)) }
                     )
                     Column(modifier = Modifier.align(Alignment.TopEnd).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -302,6 +365,17 @@ fun NavRoot() {
                         else "Tap map or search a place to start.",
                         color = Muted, style = MaterialTheme.typography.bodySmall
                     )
+                    if (routeOptions.size > 1) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            routeOptions.forEachIndexed { i, r ->
+                                val sel = i == selectedRouteIndex
+                                Button(onClick = { selectRoute(i) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = if (sel) Accent2 else Panel2, contentColor = if (sel) Color(0xFF062016) else Color.White)) {
+                                    Text("${(r.distanceM/1000f).format1()} km", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -374,9 +448,8 @@ fun MiniFab(icon: @Composable () -> Unit, onClick: () -> Unit) {
 }
 
 @Composable
-fun OsmdroidMap(nav: NavState, destination: Destination?, route: RouteResult?, follow: Boolean, offline: Boolean, onMapTap: (Double, Double) -> Unit) {
+fun OsmdroidMap(nav: NavState, destination: Destination?, route: RouteResult?, follow: Boolean, offline: Boolean, mbtilesPath: String?, onMapTap: (Double, Double) -> Unit) {
     val context = LocalContext.current
-    var cacheMsg by remember { mutableStateOf<String?>(null) }
     val mapView = remember {
         MapView(context).apply {
             setTileSource(TileSourceFactory.MAPNIK)
@@ -385,6 +458,7 @@ fun OsmdroidMap(nav: NavState, destination: Destination?, route: RouteResult?, f
             controller.setCenter(GeoPoint(20.5937, 78.9629))
         }
     }
+    var loadedMbtiles by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         mapView.onResume()
@@ -392,7 +466,25 @@ fun OsmdroidMap(nav: NavState, destination: Destination?, route: RouteResult?, f
     }
 
     AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize(), update = { map ->
-        map.setUseDataConnection(!offline)
+        val wantOffline = offline || mbtilesPath != null
+        if (mbtilesPath != null && mbtilesPath != loadedMbtiles) {
+            try {
+                val f = java.io.File(mbtilesPath)
+                if (f.exists()) {
+                    val provider = org.osmdroid.tileprovider.modules.OfflineTileProvider(
+                        org.osmdroid.tileprovider.util.SimpleRegisterReceiver(context.applicationContext),
+                        arrayOf(f)
+                    )
+                    map.tileProvider = provider
+                    map.setUseDataConnection(false)
+                    loadedMbtiles = mbtilesPath
+                }
+            } catch (_: Exception) { /* fallback */ }
+        } else if (mbtilesPath == null) {
+            map.setUseDataConnection(!offline)
+        } else {
+            map.setUseDataConnection(false)
+        }
         // tap handler
         map.overlays.removeAll { it is org.osmdroid.views.overlay.MapEventsOverlay }
         val receiver = object : org.osmdroid.events.MapEventsReceiver {
@@ -479,4 +571,64 @@ fun hasNotifPermission(context: Context): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     } else true
+}
+
+
+private fun Float.format1(): String = String.format(java.util.Locale.US, "%.1f", this)
+
+@Composable
+fun OfflineMapsSheet(
+    manifest: com.bikenav.app.data.PackManifest,
+    statuses: Map<String, com.bikenav.app.data.PackStatus>,
+    activePackId: String?,
+    onDismiss: () -> Unit,
+    onRefresh: () -> Unit,
+    onDownload: (com.bikenav.app.data.OfflinePack) -> Unit,
+    onDelete: (String) -> Unit,
+    onSelect: (String) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Panel,
+        title = { Text("Offline maps", color = Color.White) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Download a region for fully offline map, routing & search.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                if (manifest.packs.isEmpty()) Text("No packs found. Tap Refresh.", color = Warn)
+                manifest.packs.forEach { p ->
+                    val st = statuses[p.id]
+                    val state = st?.state ?: com.bikenav.app.data.PackState.NOT_DOWNLOADED
+                    Card(colors = CardDefaults.cardColors(containerColor = Panel2), shape = RoundedCornerShape(14.dp)) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(p.name, color = Color.White, fontWeight = FontWeight.Bold)
+                                    Text(p.description, color = Muted, style = MaterialTheme.typography.bodySmall)
+                                    Text("${p.country} • ~${p.sizeMB} MB", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                }
+                                if (activePackId == p.id) Text("ACTIVE", color = Accent, style = MaterialTheme.typography.labelSmall)
+                            }
+                            if (state == com.bikenav.app.data.PackState.DOWNLOADING) {
+                                LinearProgressIndicator(progress = { (st?.progress ?: 0f).coerceIn(0f,1f) }, color = Accent)
+                                Text(st?.message ?: "Downloading...", color = Muted, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                when (state) {
+                                    com.bikenav.app.data.PackState.DOWNLOADED -> {
+                                        Button(onClick = { onSelect(p.id) }, colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color(0xFF062016))) { Text("Use") }
+                                        TextButton(onClick = { onDelete(p.id) }) { Text("Delete", color = Danger) }
+                                    }
+                                    com.bikenav.app.data.PackState.DOWNLOADING -> { Text("Downloading...", color = Muted) }
+                                    else -> { Button(onClick = { onDownload(p) }, colors = ButtonDefaults.buttonColors(containerColor = Accent2, contentColor = Color(0xFF062016))) { Text("Download") } }
+                                }
+                            }
+                        }
+                    }
+                }
+                Text("After download: map/search use pack offline. Road routing uses pack graph when available; otherwise cached/straight-line guidance.", color = Muted, style = MaterialTheme.typography.labelSmall)
+            }
+        },
+        confirmButton = { TextButton(onClick = onRefresh) { Text("Refresh", color = Accent2) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
 }

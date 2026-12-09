@@ -303,6 +303,7 @@ void drawDirectionView(bool force) {
     else if (turnShow=="slight_right"){ up(0,8,5); tft.fillTriangle(cx+10,cy-28,cx+38,cy-20,cx+30,cy+2,color); }
     else if (turnShow=="slight_left"){ up(0,8,5); tft.fillTriangle(cx-10,cy-28,cx-38,cy-20,cx-30,cy+2,color); }
     else if (turnShow=="uturn"){ tft.fillRect(cx+8,cy-16,8,30,color); tft.fillRect(cx-18,cy-16,34,8,color); tft.fillRect(cx-18,cy-16,8,20,color); tft.fillTriangle(cx-30,cy+4,cx+2,cy+4,cx-14,cy+30,color); }
+    else if (turnShow=="roundabout"){ tft.drawCircle(cx,cy,20,color); tft.drawCircle(cx,cy,19,color); tft.fillTriangle(cx-10,cy-18,cx+10,cy-18,cx,cy-34,color); tft.fillRect(cx-3,cy-20,6,10,COL_BG); }
     else if (turnShow=="arrive"){ tft.drawCircle(cx,cy,26,color); tft.drawCircle(cx,cy,25,color); tft.fillCircle(cx,cy,10,color); }
     else { up(0,8,6); }
     lastTurn = turnShow;

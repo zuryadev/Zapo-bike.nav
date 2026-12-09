@@ -26,6 +26,9 @@ class PlaceSearch(private val context: Context? = null) {
         .build()
     private val gson = Gson()
     private val prefs by lazy { context?.getSharedPreferences("bikenav_places", Context.MODE_PRIVATE) }
+    private val offline = OfflinePlaceSearch()
+    var offlineDbFile: java.io.File? = null
+    var offlineOnly: Boolean = false
 
     private data class NominatimItem(
         @SerializedName("display_name") val displayName: String?,
@@ -38,14 +41,16 @@ class PlaceSearch(private val context: Context? = null) {
         if (query.isBlank()) return@withContext emptyList()
         val coord = parseCoord(query)
         val local = searchLocal(query, limit)
-        val online = try { searchOnline(query, limit) } catch (_: Exception) { emptyList() }
+        val pack = try { offline.search(offlineDbFile, query, limit) } catch (_: Exception) { emptyList() }
+        val online = if (offlineOnly) emptyList() else try { searchOnline(query, limit) } catch (_: Exception) { emptyList() }
         val merged = LinkedHashMap<String, PlaceResult>()
-        (listOfNotNull(coord) + local + online).forEach { p ->
+        (listOfNotNull(coord) + local + pack + online).forEach { p ->
             val k = String.format(Locale.US, "%.5f,%.5f,%s", p.lat, p.lon, p.name.lowercase(Locale.US))
             if (!merged.containsKey(k)) merged[k] = p
         }
         val out = merged.values.toList().take(limit)
         if (online.isNotEmpty()) cacheResults(query, online)
+        if (pack.isNotEmpty()) cacheResults(query, pack)
         out
     }
 
