@@ -1,11 +1,14 @@
-﻿package com.bikenav.app.data
+package com.bikenav.app.data
 
+import android.content.Context
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 data class RouteResult(
     val distanceM: Float,
@@ -14,29 +17,82 @@ data class RouteResult(
     val geometry: List<Pair<Double, Double>> // lat,lon
 )
 
-class RoutingService {
+class RoutingService(private val context: Context? = null) {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
         .build()
     private val gson = Gson()
+    private val prefs by lazy { context?.getSharedPreferences("bikenav_routes", Context.MODE_PRIVATE) }
 
     suspend fun getRoute(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double): RouteResult? = withContext(Dispatchers.IO) {
-        // OSRM expects lon,lat
-        val url = "https://router.project-osrm.org/route/v1/driving/$fromLon,$fromLat;$toLon,$toLat?overview=full&geometries=geojson&steps=true"
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", "BikeNavApp/1.0 (personal navigation display)")
-            .build()
-        try {
+        val cached = loadCached(fromLat, fromLon, toLat, toLon)
+        // try online OSRM first
+        val online = try {
+            val url = "https://router.project-osrm.org/route/v1/driving/$fromLon,$fromLat;$toLon,$toLat?overview=full&geometries=geojson&steps=true"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "BikeNavApp/1.0 (personal navigation display)")
+                .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                val body = resp.body?.string() ?: return@withContext null
-                parseOsrm(body)
+                if (!resp.isSuccessful) null
+                else {
+                    val body = resp.body?.string()
+                    if (body == null) null else parseOsrm(body)
+                }
             }
-        } catch (_: Exception) {
-            null
+        } catch (_: Exception) { null }
+
+        val result = online ?: cached ?: buildOfflineRoute(fromLat, fromLon, toLat, toLon)
+        if (online != null) saveCached(fromLat, fromLon, toLat, toLon, online)
+        result
+    }
+
+    private fun cacheKey(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double): String {
+        fun q(v: Double) = String.format(Locale.US, "%.3f", v)
+        return "${q(fromLat)},${q(fromLon)}->${q(toLat)},${q(toLon)}"
+    }
+
+    private fun loadCached(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double): RouteResult? {
+        val p = prefs ?: return null
+        val json = p.getString(cacheKey(fromLat, fromLon, toLat, toLon), null) ?: return null
+        return try { gson.fromJson(json, RouteResult::class.java) } catch (_: Exception) { null }
+    }
+
+    private fun saveCached(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double, route: RouteResult) {
+        val p = prefs ?: return
+        try { p.edit().putString(cacheKey(fromLat, fromLon, toLat, toLon), gson.toJson(route)).apply() } catch (_: Exception) {}
+    }
+
+    private fun buildOfflineRoute(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double): RouteResult {
+        val dist = NavMath.distanceMeters(fromLat, fromLon, toLat, toLon)
+        val bearing = NavMath.bearingDeg(fromLat, fromLon, toLat, toLon)
+        val dir = NavMath.cardinal(bearing)
+        val steps = listOf(
+            RouteStep(
+                instruction = "Head $dir toward destination",
+                turn = "head",
+                distanceM = dist,
+                lat = fromLat, lon = fromLon,
+                road = ""
+            ),
+            RouteStep(
+                instruction = "Arrive at destination",
+                turn = "arrive",
+                distanceM = 0f,
+                lat = toLat, lon = toLon,
+                road = ""
+            )
+        )
+        // simple straight geometry with intermediate points for map display
+        val pts = ArrayList<Pair<Double, Double>>()
+        val n = 20
+        for (i in 0..n) {
+            val t = i / n.toDouble()
+            pts.add((fromLat + (toLat - fromLat) * t) to (fromLon + (toLon - fromLon) * t))
         }
+        val duration = (dist / 8.33f) // ~30km/h rough
+        return RouteResult(distanceM = dist, durationS = duration, steps = steps, geometry = pts)
     }
 
     private fun parseOsrm(body: String): RouteResult? {
@@ -73,6 +129,7 @@ class RoutingService {
                 steps.add(RouteStep(instruction = instruction, turn = turn, distanceM = dist, lat = mLat, lon = mLon, road = name))
             }
         }
+        if (steps.isEmpty()) return null
         return RouteResult(distanceM = distance, durationS = duration, steps = steps, geometry = geometry)
     }
 

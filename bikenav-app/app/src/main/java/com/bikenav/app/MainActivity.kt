@@ -97,6 +97,7 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
+import org.osmdroid.tileprovider.cachemanager.CacheManager
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -132,8 +133,8 @@ fun NavRoot() {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val store = remember { DestinationStore(context) }
-    val searcher = remember { PlaceSearch() }
-    val router = remember { RoutingService() }
+    val searcher = remember { PlaceSearch(context) }
+    val router = remember { RoutingService(context) }
 
     var host by rememberSaveable { mutableStateOf(store.getHost()) }
     var showSettings by remember { mutableStateOf(false) }
@@ -146,7 +147,7 @@ fun NavRoot() {
     var recents by remember { mutableStateOf(store.load()) }
     var selectedDest by remember { mutableStateOf<Destination?>(null) }
     var displayMode by rememberSaveable { mutableStateOf("map") } // dir | map (default)
-    var offlineMap by rememberSaveable { mutableStateOf(false) }
+    var offlineMap by rememberSaveable { mutableStateOf(store.getOffline()) }
 
     val nav by NavForegroundService.navState.collectAsState()
     val link by NavForegroundService.linkStatus.collectAsState()
@@ -177,6 +178,7 @@ fun NavRoot() {
     fun applyDestination(dest: Destination) {
         selectedDest = dest
         store.add(dest)
+        searcher.rememberPlace(PlaceResult(dest.name, dest.name, dest.lat, dest.lon))
         recents = store.load()
         query = dest.name
         results = emptyList()
@@ -186,11 +188,10 @@ fun NavRoot() {
         routing = true
         scope.launch {
             val fromLat = mapNav.lat; val fromLon = mapNav.lon
-            val r = if (fromLat != 0.0 || fromLon != 0.0) router.getRoute(fromLat, fromLon, dest.lat, dest.lon) else null
+            val r = router.getRoute(if (fromLat!=0.0||fromLon!=0.0) fromLat else dest.lat, if (fromLat!=0.0||fromLon!=0.0) fromLon else dest.lon, dest.lat, dest.lon)
             route = r
             NavForegroundService.setRoute(r)
-            if (r == null) tracker.setRoute(null) else tracker.setRoute(r)
-            // send map points for ESP map view
+            tracker.setRoute(r)
             val pts = tracker.guidance.mapPoints(fromLat, fromLon, mapNav.headingDeg, dest)
             NavForegroundService.sendMapPoints(pts)
             routing = false
@@ -274,9 +275,9 @@ fun NavRoot() {
                     // offline toggle
                     Card(modifier = Modifier.align(Alignment.BottomStart).padding(10.dp), colors = CardDefaults.cardColors(containerColor = Panel.copy(alpha=0.92f))) {
                         Row(Modifier.padding(horizontal=10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Offline map", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                            Text(if (offlineMap) "Offline (cached)" else "Online map", color = Color.White, style = MaterialTheme.typography.labelSmall)
                             Spacer(Modifier.width(6.dp))
-                            Switch(checked = offlineMap, onCheckedChange = { offlineMap = it }, modifier = Modifier.height(24.dp))
+                            Switch(checked = offlineMap, onCheckedChange = { offlineMap = it; store.setOffline(it) }, modifier = Modifier.height(24.dp))
                         }
                     }
                 }
@@ -375,6 +376,7 @@ fun MiniFab(icon: @Composable () -> Unit, onClick: () -> Unit) {
 @Composable
 fun OsmdroidMap(nav: NavState, destination: Destination?, route: RouteResult?, follow: Boolean, offline: Boolean, onMapTap: (Double, Double) -> Unit) {
     val context = LocalContext.current
+    var cacheMsg by remember { mutableStateOf<String?>(null) }
     val mapView = remember {
         MapView(context).apply {
             setTileSource(TileSourceFactory.MAPNIK)

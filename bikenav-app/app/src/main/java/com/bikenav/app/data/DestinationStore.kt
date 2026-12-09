@@ -38,5 +38,7 @@ class DestinationStore(context: Context) {
 
     fun getHost(): String = prefs.getString("host", "192.168.4.1:81") ?: "192.168.4.1:81"
     fun setHost(host: String) { prefs.edit().putString("host", host.trim()).apply() }
+    fun getOffline(): Boolean = prefs.getBoolean("offline", true)
+    fun setOffline(v: Boolean) { prefs.edit().putBoolean("offline", v).apply() }
 }
 
