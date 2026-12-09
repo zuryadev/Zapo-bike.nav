@@ -1,0 +1,33 @@
+﻿{
+  "version": 1,
+  "packs": [
+    {
+      "id": "kerala",
+      "name": "Kerala (State)",
+      "country": "India",
+      "type": "state",
+      "sizeMB": 850,
+      "description": "Offline map + routing + places for Kerala",
+      "bbox": [74.85, 8.18, 77.42, 12.80],
+      "files": {
+        "mbtiles": "https://github.com/zuryadev/Zapo-bike.nav/releases/download/offline-packs/kerala.mbtiles",
+        "graph": "https://github.com/zuryadev/Zapo-bike.nav/releases/download/offline-packs/kerala-graph.zip",
+        "places": "https://github.com/zuryadev/Zapo-bike.nav/releases/download/offline-packs/kerala-places.db"
+      }
+    },
+    {
+      "id": "alappuzha",
+      "name": "Alappuzha (District)",
+      "country": "India",
+      "type": "district",
+      "sizeMB": 180,
+      "description": "Offline map + routing + places for Alappuzha district",
+      "bbox": [76.20, 9.05, 76.70, 9.90],
+      "files": {
+        "mbtiles": "https://github.com/zuryadev/Zapo-bike.nav/releases/download/offline-packs/alappuzha.mbtiles",
+        "graph": "https://github.com/zuryadev/Zapo-bike.nav/releases/download/offline-packs/alappuzha-graph.zip",
+        "places": "https://github.com/zuryadev/Zapo-bike.nav/releases/download/offline-packs/alappuzha-places.db"
+      }
+    }
+  ]
+}
